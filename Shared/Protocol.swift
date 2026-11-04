@@ -27,6 +27,8 @@ enum WireType: UInt8 {
     case pen = 16
     /// iPad to Mac, no payload: the side of the Apple Pencil was double-tapped.
     case penDoubleTap = 17
+    /// iPad to Mac, a `BatteryState`: the iPad's battery charge changed.
+    case battery = 18
 
     // Link layer: every connection starts with a hello/welcome exchange, then carries
     // numbered session data so a session can move between USB and Wi-Fi without loss.
@@ -239,6 +241,16 @@ struct VolumeStep: Codable {
 
 struct BrightnessLevel: Codable {
     let value: Double
+}
+
+/// The iPad's battery, for the Mac to list beside its own.
+struct BatteryState: Codable, Equatable {
+    /// 0...1.
+    let level: Double
+    /// Plugged in and charging.
+    let charging: Bool
+    /// Plugged in and fully charged.
+    let full: Bool
 }
 
 enum Wire {

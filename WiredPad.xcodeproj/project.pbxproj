@@ -19,6 +19,7 @@
 		4682160D09A529DA2D3A2DD2 /* NetworkHint.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5067D03DB151377A78DD0AA8 /* NetworkHint.swift */; };
 		47E56BA5941F1ADD9D7A00E9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 34625D6758919E75F14C24FF /* Assets.xcassets */; };
 		5E69A1591192806C4AD50FC6 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF240B139E6D88601D407DDE /* SettingsView.swift */; };
+		64CAFD3F3AAEDBC7DD03A085 /* BatteryPowerSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 343BA23BA29926FEA846BDAA /* BatteryPowerSource.swift */; };
 		68F3D1CE1FC715D131ABCA79 /* NetworkHintBeacon.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEE1D47B8644C3CEDDC5500E /* NetworkHintBeacon.swift */; };
 		71F6D6222EC95860A103C0AD /* DeviceKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E1F2D8DD1CF2894C7B08BC5 /* DeviceKeyStore.swift */; };
 		771CF85BF1534E0D867C0346 /* HardwareVideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93046CE68272D884D79659CE /* HardwareVideoDecoder.swift */; };
@@ -54,6 +55,7 @@
 		1D170FBA7BF7B765EDDAF3B1 /* WiredPadPad.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WiredPadPad.entitlements; sourceTree = "<group>"; };
 		203FB9F88297C69C25787234 /* WiredPadMac-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "WiredPadMac-Bridging-Header.h"; sourceTree = "<group>"; };
 		247DD07D98DCABC6A071868D /* USBLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = USBLink.swift; sourceTree = "<group>"; };
+		343BA23BA29926FEA846BDAA /* BatteryPowerSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryPowerSource.swift; sourceTree = "<group>"; };
 		34625D6758919E75F14C24FF /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		5067D03DB151377A78DD0AA8 /* NetworkHint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkHint.swift; sourceTree = "<group>"; };
 		554A87AC80D9F130BBA6CFFD /* WiredPadMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WiredPadMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -101,6 +103,7 @@
 			children = (
 				6C10BB578D0605B27CAB91CB /* Assets.xcassets */,
 				69DEE20DFDDB7EFC4168A89E /* AuthSockets.swift */,
+				343BA23BA29926FEA846BDAA /* BatteryPowerSource.swift */,
 				1A50D9055696E897A473C47C /* CoreBrightnessDevice.swift */,
 				5B68366C49B48ADD7DAB7EAB /* CoreTouchDevice.swift */,
 				DA198FFEB92CDF4AD479E82E /* DeviceSigning.swift */,
@@ -270,6 +273,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				DD269C23CDA72651BA6A6B68 /* AuthSockets.swift in Sources */,
+				64CAFD3F3AAEDBC7DD03A085 /* BatteryPowerSource.swift in Sources */,
 				F1C65B15E76D6B2CA1F50332 /* CoreBrightnessDevice.swift in Sources */,
 				08426A8D257372F32017A7AE /* CoreTouchDevice.swift in Sources */,
 				2A0A65F3D1D83A84A642DABD /* DeviceSigning.swift in Sources */,

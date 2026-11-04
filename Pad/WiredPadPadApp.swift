@@ -205,6 +205,7 @@ final class PadSession: ObservableObject {
     private var volumeBaseline: Float = 0.5
     private var volumeReady = false
     private var brightnessObservation: NSObjectProtocol?
+    private var batteryObservations: [NSObjectProtocol] = []
     private var needsFreshConnection = false
 
     struct PairingPrompt: Equatable {
@@ -548,6 +549,7 @@ final class PadSession: ObservableObject {
             forName: UIScreen.brightnessDidChangeNotification, object: UIScreen.main, queue: .main
         ) { [weak self] _ in self?.sendBrightnessState() }
         sendBrightnessState()
+        startBatteryReporting()
         // The Mac starts at the full screen; the canvas tells it the actual area.
         sentSize = nil
         if let canvas { canvasResized(canvas.bounds.size) }
@@ -582,6 +584,7 @@ final class PadSession: ObservableObject {
         telemetryTimer?.invalidate()
         if let brightnessObservation { NotificationCenter.default.removeObserver(brightnessObservation) }
         brightnessObservation = nil
+        stopBatteryReporting()
         captureStopped = false
         if connected {
             connected = false
@@ -741,6 +744,35 @@ final class PadSession: ObservableObject {
         guard let session, connected,
               let data = try? JSONEncoder().encode(BrightnessLevel(value: Double(UIScreen.main.brightness))) else { return }
         session.send(.brightnessState, data)
+    }
+
+    private func startBatteryReporting() {
+        stopBatteryReporting()
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        batteryObservations = [UIDevice.batteryLevelDidChangeNotification,
+                               UIDevice.batteryStateDidChangeNotification].map {
+            NotificationCenter.default.addObserver(forName: $0, object: nil, queue: .main) { [weak self] _ in
+                self?.sendBatteryState()
+            }
+        }
+        sendBatteryState()
+    }
+
+    private func stopBatteryReporting() {
+        batteryObservations.forEach { NotificationCenter.default.removeObserver($0) }
+        batteryObservations = []
+        UIDevice.current.isBatteryMonitoringEnabled = false
+    }
+
+    private func sendBatteryState() {
+        let device = UIDevice.current
+        // The level is -1 while the state is unknown.
+        guard let session, connected, device.batteryState != .unknown, device.batteryLevel >= 0,
+              let data = try? JSONEncoder().encode(BatteryState(level: Double(device.batteryLevel),
+                                                                charging: device.batteryState == .charging,
+                                                                full: device.batteryState == .full))
+        else { return }
+        session.send(.battery, data)
     }
 
     /// Runs on the session queue.

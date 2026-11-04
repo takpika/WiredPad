@@ -287,6 +287,8 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     private var hidSending: Task<Void, Never>?
     private var volumeDevice: CoreVolumeDevice?
     private var brightnessDevice: CoreBrightnessDevice?
+    private var batterySource: BatteryPowerSource?
+    private var sessionIPadName: String?
     private var lastIPadBrightness: Double?
 
     func probeBrightness() {
@@ -602,6 +604,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             }
             session = created
             sessionIPadID = welcome.iPadID
+            sessionIPadName = welcome.iPadName
             signer.connect({ [weak created] type, data in created?.send(type, data) }, iPadID: welcome.iPadID)
             sendLock.lock(); sendSession = created; sendLock.unlock()
             sessionQueue.async { created.attach(link, peerReceived: welcome.received, rank: rank) }
@@ -1084,6 +1087,17 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                 guard let device = self.brightnessDevice else { return }
                 Task { await device.reportFromIPad(state.value) }
             }
+        case WireType.battery.rawValue:
+            guard let state = try? JSONDecoder().decode(BatteryState.self, from: payload),
+                  state.level.isFinite, (0...1).contains(state.level) else { return }
+            DispatchQueue.main.async {
+                guard self.connectionGeneration == generation, let id = self.sessionIPadID else { return }
+                let name = self.sessionIPadName.flatMap { $0.isEmpty ? nil : $0 } ?? self.deviceNoun
+                if self.batterySource == nil {
+                    self.batterySource = BatteryPowerSource(identifier: id, name: name)
+                }
+                self.batterySource?.update(state, name: name)
+            }
         case WireType.telemetry.rawValue:
             guard let report = try? JSONDecoder().decode(VideoTelemetry.self, from: payload) else { return }
             updateForIPad(report)
@@ -1435,6 +1449,8 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         }
         session = nil
         sessionIPadID = nil
+        sessionIPadName = nil
+        batterySource = nil
         signer.connect(nil, iPadID: nil)
         sendLock.lock(); sendSession = nil; sendLock.unlock()
         linkMonitor?.invalidate()
