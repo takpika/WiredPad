@@ -29,6 +29,9 @@ enum WireType: UInt8 {
     case penDoubleTap = 17
     /// iPad to Mac, a `BatteryState`: the iPad's battery charge changed.
     case battery = 18
+    /// iPad to Mac, an `AccessoryBatteries`: the batteries of accessories paired with the iPad,
+    /// such as Apple Pencil, which the Mac can't see itself.
+    case accessoryBatteries = 19
 
     // Link layer: every connection starts with a hello/welcome exchange, then carries
     // numbered session data so a session can move between USB and Wi-Fi without loss.
@@ -251,6 +254,22 @@ struct BatteryState: Codable, Equatable {
     let charging: Bool
     /// Plugged in and fully charged.
     let full: Bool
+}
+
+struct AccessoryBattery: Codable, Equatable {
+    /// Stable while the accessory stays paired.
+    let id: String
+    let name: String
+    /// The accessory category macOS uses to pick the icon, such as "Pencil".
+    let category: String
+    /// USB-IF or Bluetooth SIG vendor number, which macOS also needs for the icon: Apple's 76.
+    var vendorID: Int? = nil
+    var productID: Int? = nil
+    let state: BatteryState
+}
+
+struct AccessoryBatteries: Codable, Equatable {
+    let accessories: [AccessoryBattery]
 }
 
 enum Wire {

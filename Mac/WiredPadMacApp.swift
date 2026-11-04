@@ -288,6 +288,8 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     private var volumeDevice: CoreVolumeDevice?
     private var brightnessDevice: CoreBrightnessDevice?
     private var batterySource: BatteryPowerSource?
+    /// Accessories paired with the iPad, such as Apple Pencil, by the iPad's identifier for them.
+    private var accessoryBatterySources: [String: BatteryPowerSource] = [:]
     private var sessionIPadName: String?
     private var lastIPadBrightness: Double?
 
@@ -1098,6 +1100,23 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                 }
                 self.batterySource?.update(state, name: name)
             }
+        case WireType.accessoryBatteries.rawValue:
+            guard let message = try? JSONDecoder().decode(AccessoryBatteries.self, from: payload) else { return }
+            let accessories = message.accessories.filter { $0.state.level.isFinite && (0...1).contains($0.state.level) }
+            DispatchQueue.main.async {
+                guard self.connectionGeneration == generation, let iPadID = self.sessionIPadID else { return }
+                let present = Set(accessories.map(\.id))
+                self.accessoryBatterySources = self.accessoryBatterySources.filter { present.contains($0.key) }
+                for accessory in accessories {
+                    if self.accessoryBatterySources[accessory.id] == nil {
+                        self.accessoryBatterySources[accessory.id] = BatteryPowerSource(
+                            identifier: "\(iPadID)-\(accessory.id)", name: accessory.name,
+                            category: accessory.category, transport: "Bluetooth LE",
+                            vendorID: accessory.vendorID, productID: accessory.productID)
+                    }
+                    self.accessoryBatterySources[accessory.id]?.update(accessory.state, name: accessory.name)
+                }
+            }
         case WireType.telemetry.rawValue:
             guard let report = try? JSONDecoder().decode(VideoTelemetry.self, from: payload) else { return }
             updateForIPad(report)
@@ -1451,6 +1470,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         sessionIPadID = nil
         sessionIPadName = nil
         batterySource = nil
+        accessoryBatterySources = [:]
         signer.connect(nil, iPadID: nil)
         sendLock.lock(); sendSession = nil; sendLock.unlock()
         linkMonitor?.invalidate()

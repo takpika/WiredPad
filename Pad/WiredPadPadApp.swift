@@ -206,6 +206,8 @@ final class PadSession: ObservableObject {
     private var volumeReady = false
     private var brightnessObservation: NSObjectProtocol?
     private var batteryObservations: [NSObjectProtocol] = []
+    private var accessoryBatteryReader: AccessoryBatteryReader?
+    private var sentAccessoryBatteries: [AccessoryBattery]?
     private var needsFreshConnection = false
 
     struct PairingPrompt: Equatable {
@@ -756,9 +758,15 @@ final class PadSession: ObservableObject {
             }
         }
         sendBatteryState()
+        sentAccessoryBatteries = nil
+        accessoryBatteryReader = AccessoryBatteryReader { [weak self] accessories in
+            self?.sendAccessoryBatteries(accessories)
+        }
     }
 
     private func stopBatteryReporting() {
+        accessoryBatteryReader = nil
+        sentAccessoryBatteries = nil
         batteryObservations.forEach { NotificationCenter.default.removeObserver($0) }
         batteryObservations = []
         UIDevice.current.isBatteryMonitoringEnabled = false
@@ -773,6 +781,13 @@ final class PadSession: ObservableObject {
                                                                 full: device.batteryState == .full))
         else { return }
         session.send(.battery, data)
+    }
+
+    private func sendAccessoryBatteries(_ accessories: [AccessoryBattery]) {
+        guard let session, connected, accessories != sentAccessoryBatteries,
+              let data = try? JSONEncoder().encode(AccessoryBatteries(accessories: accessories)) else { return }
+        sentAccessoryBatteries = accessories
+        session.send(.accessoryBatteries, data)
     }
 
     /// Runs on the session queue.
