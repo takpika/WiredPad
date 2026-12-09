@@ -118,16 +118,21 @@ enum SudoSetup {
 
     enum State { case off, on, stale }
 
-    /// On when sudo asks the iPad with the current key; stale when the installed key is an
-    /// older one, after setting the keys up again.
+    /// Whether root's copy of the iPad's public key is there, which only a terminal can remove.
+    static var hasInstalledKey: Bool { FileManager.default.fileExists(atPath: installedKey.path) }
+
+    /// On when sudo asks with this build's module and the current key, if any; stale when the
+    /// module is an older one, or the key is after setting the keys up again.
     static var state: State {
         guard let pam = try? String(contentsOfFile: "/etc/pam.d/sudo_local", encoding: .utf8),
-              pam.contains(module), FileManager.default.fileExists(atPath: module),
-              let installed = try? Data(contentsOf: installedKey) else { return .off }
-        return installed == (try? Data(contentsOf: DeviceSigner.sudoPublicKeyFile)) ? .on : .stale
+              pam.contains(module), FileManager.default.fileExists(atPath: module) else { return .off }
+        let bundled = Bundle.main.url(forResource: "pam_wiredpad", withExtension: "so").flatMap { try? Data(contentsOf: $0) }
+        let moduleCurrent = bundled == nil || bundled == (try? Data(contentsOf: URL(fileURLWithPath: module)))
+        let keyCurrent = (try? Data(contentsOf: installedKey)) == (try? Data(contentsOf: DeviceSigner.sudoPublicKeyFile))
+        return moduleCurrent && keyCurrent ? .on : .stale
     }
 
-    /// The terminal command that installs the module and the current key, or nil when this
+    /// The terminal command that installs the module and the current key if any, or nil when this
     /// build has no module in its bundle.
     static var installCommand: String? {
         guard let script = Bundle.main.url(forResource: "install-sudo", withExtension: "sh"),

@@ -18,19 +18,20 @@ WiredPadは、iPadをmacOS 27のタッチスクリーンとして使うための
 - USBを優先し、ネットワーク経路は有線LAN・Wi‑Fi（ルーター経由）・AWDL（Appleのピアツーピア Wi‑Fi）のうち1本を待機させます。各リンクは100msごとに応答を確認し、応答の良いリンクを使います。Wi‑FiとAWDLに決まった優先順位はなく、定期的に（AWDL使用中は2分ごと）と、使用中の経路が普段より大きく遅くなったときに、もう一方を10秒間試して安定しているほうを残します。AWDLは動いている間Wi‑Fiネットワークを遅くするので、Wi‑FiはAWDLが止まっているときに測った値で判断します。Bluetoothを許可すると、iPadがWi‑Fiネットワークにつながったり離れたりしたことをBluetoothでMacに伝え、Macはすぐに経路を切り替えます。リンク自体はこれまでどおり暗号化されています。Wi‑Fi Awareは今のところiPad側だけの対応で、Mac以外のホスト向けです。macOSにはWi‑Fi AwareのAPIがなく、iPad側にもWi‑Fi Awareのエンタイトルメントと対応ハードウェアが必要です。USB接続中も裏でWi‑Fiの経路をつないでおき（流すのは応答確認だけで、映像は流しません）、ケーブルを抜き差ししてもフレームを落とさずに切り替わります。
 - ペアリング。USBでつないだiPadは自動でペアリングされます。Wi‑Fiだけで使う場合は、メニューバーの「近くのiPad」からiPadを選び、両方の画面に同じ6桁の番号が出ていることを確認します。
 - iPadのロック解除後とUSB抜き差し後の自動映像復帰。
-- iPadのTouch ID / Face IDで承認するSSHとsudo。「診断と設定」の「Touch ID / Face IDでSSHとsudo」で「設定」を選ぶと、iPadで確認したあと、iPadのSecure EnclaveにこのMac用のP-256鍵を作ります。以後も使うたびに確認します。「SSHで使う」は`~/.ssh/config`の`IdentityAgent`をWiredPadのエージェント（`~/.wiredpad/agent.sock`）に向けます。iPadの接続中はiPadの鍵を出し、それ以外は元の行が指していたエージェントへそのまま渡します。オフにすると元に戻します。コピーした公開鍵はサーバに登録してください。sudoは設定画面でコマンドをコピーし、ターミナルに貼り付けて実行します。`/etc/pam.d/sudo_local`の先頭にPAMモジュールを入れるので、iPadがないときはTouch IDとパスワードに進みます。もう一つのコマンドで取り除きます。macOSは`/etc/pam.d`の変更をターミナルのsudoにしか許さず、アプリからはできません。ソースフォルダの`sudo PAM/install.sh [uninstall]`でも同じことができます。
+- WiredPadの配信中もこのMacのTouch IDで承認できるsudoと、iPadのTouch ID / Face IDで承認するSSHとsudo。設定画面でコマンドをコピーしてターミナルで実行すると、`/etc/pam.d/sudo_local`の先頭にPAMモジュールが入ります。もう一つのコマンドで取り除きます。macOSは`/etc/pam.d`の変更をターミナルのsudoにしか許さず、アプリからはできません。ソースフォルダの`sudo PAM/install.sh [uninstall]`でも同じことができます。Macには鍵は不要です。iPadで使うには、「診断と設定」の「Touch ID / Face IDでSSHとsudo」で「設定」を選ぶと、iPadで確認したあと、iPadのSecure EnclaveにこのMac用のP-256鍵を作ります。以後も使うたびに確認します。「SSHで使う」は`~/.ssh/config`の`IdentityAgent`をWiredPadのエージェント（`~/.wiredpad/agent.sock`）に向けます。iPadの接続中はiPadの鍵を出し、それ以外は元の行が指していたエージェントへそのまま渡します。オフにすると元に戻します。コピーした公開鍵はサーバに登録してください。鍵を作って入れると、sudoはMacとiPadの両方に同時に確認を出し、先に承認した方で進んで、もう一方の表示は消えます。Macでキャンセルすると両方とも取り消します。どちらも使えないときは、Mac標準の方法に進みます。
 - 日本語・英語のUI。ほかの言語は`Resources/<language>.lproj`に追加できます。
 
 ## 重要な制約
 
 - 仮想画面の生成とUUID取得に、非公開の`CGVirtualDisplay`と`CGSCopyDisplayUUID`を使います。OS更新で動かなくなる可能性があります。[Appleは配布申請するアプリに文書化されたAPIの使用を求めています](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/)。これは開発用の試作です。
 - 映像取得はScreenCaptureKitを使用します。macOSの画面収録許可が必要で、接続中は画面共有の表示が出ます。
+- 画面がキャプチャされている間、macOSの`SecurityAgent`は認証ダイアログのTouch IDを止めるので、WiredPadの配信中はパスワード入力になります。この対象から外せるのは私有エンタイトルメントだけなので、WiredPad側では避けられません。sudoのモジュールはLocalAuthenticationを直接呼んでこれを回避します。sudoについてはこの保護を手放すことになり、他のアプリが画面を収録している間もTouch IDが使えます。それでもセンサーに指を置く必要があり、コマンドを表示し、SSH接続中、`su`のあと、macOSの画面共有中は確認を出しません。システム設定などの他のダイアログは、パスワード入力のままです。
 - 直接タッチには、Appleから付与されたHID Virtual DeviceとDriverKitの権限、署名証明書、対応するプロビジョニングプロファイルが必要です。リポジトリ内のエンタイトルメントファイルだけでは権限を得られません。
 - 署名済みアプリやプロビジョニングプロファイルは含めていません。iPad版は開発用にXcodeから入れます。
 - Wi‑Fiの通信は、ペアリングしたMacごとに別の事前共有鍵を使うTLSで暗号化します。ペアリング済みのMac以外は接続できません。USB用のポート41027はUSBトンネル経由の接続だけを受け付けます。ペアリングはiPadが待機画面を表示している間だけ受け付け、失敗が続くと一時停止します。鍵は各端末のキーチェーンに保存し、同期しません。第三者によるセキュリティ監査は受けていません。
 - USB接続中も映像をWi‑Fiで並行して送るため、Wi‑Fiの帯域とバッテリーを多く使います。Wi‑Fiが弱いと、USBから切り替わる瞬間に数フレーム落ちることがあります。
 - iPadの音量ボタンは音量値の変化と`MPVolumeView`で検出します。押下後と接続終了時にiPad音量を戻します。iPadOS更新後は再確認が必要です。
-- 署名はiPadのアプリを開いて接続している間だけ使えます。sudoのモジュールは、毎回新しい乱数のチャレンジに対する署名を、rootしか変更できない`/Library/WiredPad/keys`の公開鍵で検証します。iPadのTouch ID / Face IDの登録を変えると鍵が使えなくなるので、設定し直してsudo用の鍵も入れ直してください。
+- iPadでの署名はiPadのアプリを開いて接続している間だけ使えます。sudoのモジュールは、毎回新しい乱数のチャレンジに対するiPadの署名を、rootしか変更できない`/Library/WiredPad/keys`の公開鍵で検証します。iPadのTouch ID / Face IDの登録を変えると鍵が使えなくなるので、設定し直してsudo用の鍵も入れ直してください。
 
 ## ソースからビルド
 

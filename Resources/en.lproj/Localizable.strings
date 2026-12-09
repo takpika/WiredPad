@@ -133,7 +133,7 @@
 "mac.signing.copy" = "Copy Public Key";
 "mac.signing.ssh.title" = "Use for SSH";
 "mac.signing.ssh.note" = "Changes ~/.ssh/config; off restores it.";
-"mac.signing.sudo.note" = "Paste the copied command into Terminal.";
+"mac.signing.sudo.note" = "Approve with this Mac's Touch ID, even while streaming, or with %2$@ on %1$@ once it has keys. Paste the copied command into Terminal.";
 "mac.signing.ssh" = "%@ signs in to SSH as %@";
 "mac.signing.sshsig" = "%@ signs for %@";
 "mac.signing.sshother" = "%@ uses your SSH key";
@@ -141,7 +141,7 @@
 "mac.signing.ssh.failed" = "Could not change ~/.ssh/config: %@";
 "mac.signing.publickey" = "Public key";
 "mac.signing.publickey.note" = "Add it to the servers you sign in to.";
-"mac.signing.sudo.stale" = "Old key";
+"mac.signing.sudo.stale" = "Needs Update";
 "mac.signing.sudo.on" = "On";
 "mac.signing.sudo.off" = "Off";
 "mac.signing.sudo.copyon" = "Copy Command to Turn On";

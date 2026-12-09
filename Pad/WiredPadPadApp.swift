@@ -835,6 +835,9 @@ final class PadSession: ObservableObject {
         } else if type == WireType.signRequest.rawValue,
                   let request = try? JSONDecoder().decode(SignRequest.self, from: data) {
             DispatchQueue.main.async { self.sign(request, for: session) }
+        } else if type == WireType.signCancel.rawValue,
+                  let cancel = try? JSONDecoder().decode(SignCancel.self, from: data) {
+            DispatchQueue.main.async { self.signingContexts[cancel.id]?.invalidate() }
         } else if type == WireType.pairingRequest.rawValue {
             // Only over the USB tunnel: plugging in is what authorizes a new Mac.
             guard session.has(.usb) else { return }
@@ -843,6 +846,8 @@ final class PadSession: ObservableObject {
     }
 
     private let signingQueue = DispatchQueue(label: "WiredPad.signing")
+    /// The prompts up or waiting for their turn, so the Mac can take them back.
+    private var signingContexts: [UUID: LAContext] = [:]
 
     /// Makes this Mac's keys once the user confirms, and sends the Mac their public halves.
     private func setUpKeys(for session: WireSession) {
@@ -863,11 +868,14 @@ final class PadSession: ObservableObject {
     /// Signs for the Mac once the user confirms with Touch ID or Face ID. One request at a time.
     private func sign(_ request: SignRequest, for session: WireSession) {
         guard session === self.session, let macID = sessionMacID else { return }
-        signingQueue.async {
+        let context = LAContext()
+        signingContexts[request.id] = context
+        signingQueue.async { [weak self] in
+            defer { DispatchQueue.main.async { self?.signingContexts[request.id] = nil } }
             var response: SignResponse
             do {
                 let signature = try DeviceKeyStore.sign(request.data, for: request.purpose, mac: macID,
-                                                        reason: request.reason)
+                                                        reason: request.reason, context: context)
                 response = SignResponse(id: request.id, signature: signature, error: nil)
             } catch {
                 linkLog.error("signing failed: \(error.localizedDescription, privacy: .public)")

@@ -153,7 +153,7 @@ final class SSHAgent {
     }
 }
 
-/// Answers the sudo PAM module (PAM/pam_wiredpad.c), which runs as root inside sudo. It sends a
+/// Answers the sudo PAM module (PAM/pam_wiredpad.m), which runs as root inside sudo. It sends a
 /// fresh challenge; the iPad signs it, with the user and the command, using its sudo key, and the
 /// module checks the signature against a copy of the public key only root can change. So a
 /// process posing as this one cannot get sudo through: it has no key the module accepts.
@@ -198,7 +198,7 @@ final class SudoBridge {
             let notice = waiting().replacingOccurrences(of: "\n", with: " ")
             SocketIO.write(fd, Data("WAIT \(notice)\n".utf8))
         }
-        guard let signature = signer.sign(message, for: .sudo, reason: reason) else {
+        guard let signature = signer.sign(message, for: .sudo, reason: reason, requester: fd) else {
             SocketIO.write(fd, Data("NO\n".utf8))
             return
         }

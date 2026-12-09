@@ -43,14 +43,23 @@ enum DeviceKeyStore {
     }
 
     /// Signs after asking for Touch ID or Face ID with `reason`. Blocks while the prompt is up,
-    /// so it is called off the main thread.
-    static func sign(_ data: Data, for purpose: SigningPurpose, mac: String, reason: String) throws -> Data {
-        let context = LAContext()
-        context.localizedReason = reason
-        guard let key = privateKey(purpose, mac: mac, context: context) else {
+    /// so it is called off the main thread. The context is evaluated first, not left to the
+    /// signing, so that invalidating it, at any time, takes the prompt down or keeps it from
+    /// showing; the waiting signature would otherwise hold up the requests behind it.
+    static func sign(_ data: Data, for purpose: SigningPurpose, mac: String, reason: String,
+                     context: LAContext) throws -> Data {
+        guard let key = privateKey(purpose, mac: mac, context: context), let access = accessControl() else {
             throw NSError(domain: "WiredPad.signing", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: L10n.tr("ipad.signing.nokey")])
         }
+        let confirmed = DispatchSemaphore(value: 0)
+        var failure: Error?
+        context.evaluateAccessControl(access, operation: .useKeySign, localizedReason: reason) { ok, error in
+            if !ok { failure = error ?? NSError(domain: "WiredPad.signing", code: 4) }
+            confirmed.signal()
+        }
+        confirmed.wait()
+        if let failure { throw failure }
         var error: Unmanaged<CFError>?
         guard let signature = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256,
                                                     data as CFData, &error) as Data? else {
@@ -72,10 +81,13 @@ enum DeviceKeyStore {
         return (item as! SecKey)
     }
 
+    private static func accessControl() -> SecAccessControl? {
+        SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                                        [.privateKeyUsage, .biometryCurrentSet], nil)
+    }
+
     private static func makeKey(_ purpose: SigningPurpose, mac: String) -> SecKey? {
-        guard let access = SecAccessControlCreateWithFlags(
-            nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .biometryCurrentSet], nil
-        ) else { return nil }
+        guard let access = accessControl() else { return nil }
         let attributes: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
             kSecAttrKeySizeInBits as String: 256,

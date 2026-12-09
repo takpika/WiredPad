@@ -1,15 +1,16 @@
 #!/bin/zsh
-# Sets up sudo to ask the iPad for Touch ID or Face ID before the Mac's own Touch ID and password.
+# Sets up sudo to ask the Mac's Touch ID and the iPad's Touch ID or Face ID at once, then the password.
 # WiredPad runs it from its settings; it also works by hand:
 #
-#   sudo PAM/install.sh            build and install the module, the key, and the PAM line
+#   sudo PAM/install.sh            build and install the module, the iPad's key if any, and the PAM line
 #   sudo PAM/install.sh uninstall  take them all out again
 #
 # Options: --user NAME for whom (default: whoever ran sudo), --module PATH to install a module
 # already built, as WiredPad does with the one in its bundle.
 #
-# Set up the keys in WiredPad's Diagnostics & Settings first: this copies the public key the app
-# wrote to ~/.wiredpad/sudo.pub into a place only root can change, which is what the module trusts.
+# Nothing needs setting up for the Mac's Touch ID. For the iPad, set up the keys in WiredPad's
+# Diagnostics & Settings first: this copies the public key the app wrote to ~/.wiredpad/sudo.pub
+# into a place only root can change, which is what the module trusts.
 set -euo pipefail
 
 # Root's alone, like every folder above: a folder the user could change, such as /usr/local/lib
@@ -62,7 +63,6 @@ fi
 
 home=$(dscl . -read /Users/$user NFSHomeDirectory | awk '{print $2}')
 source_key=$home/.wiredpad/sudo.pub
-[[ -s $source_key ]] || { print -u2 "No $source_key: set up the keys in WiredPad first."; exit 1; }
 
 # Built, or copied, by root into root's own folder, so no program of the user's can swap the
 # result before it is installed.
@@ -71,18 +71,22 @@ trap 'rm -rf $build' EXIT
 if [[ -n $prebuilt ]]; then
   cp $prebuilt $build/pam_wiredpad.so
 else
-  xcrun clang -O2 -bundle -arch arm64e -arch x86_64 -framework Security -framework CoreFoundation \
-    -lpam ${0:A:h}/pam_wiredpad.c -o $build/pam_wiredpad.so
+  xcrun clang -O2 -fobjc-arc -bundle -arch arm64e -arch x86_64 -framework Security -framework CoreFoundation \
+    -framework Foundation -framework LocalAuthentication -lpam ${0:A:h}/pam_wiredpad.m -o $build/pam_wiredpad.so
   codesign --force --sign - $build/pam_wiredpad.so
 fi
 
 install -d -o root -g wheel -m 755 $base $keys
 install -o root -g wheel -m 444 $build/pam_wiredpad.so $module
-install -o root -g wheel -m 444 $source_key $keys/$user.pub
+if [[ -s $source_key ]]; then
+  install -o root -g wheel -m 444 $source_key $keys/$user.pub
+else
+  rm -f "${keys:?}"/"${user:?}".pub
+fi
 
-# The line goes first, so a missing iPad falls through to Touch ID and then the password.
+# The line goes first, so what it cannot do falls through to pam_tid and then the password.
 [[ -f $pam ]] || cp /etc/pam.d/sudo_local.template $pam
 remove_lines
 { print -r -- "$line"; cat $pam; } > $pam.wiredpad && cat $pam.wiredpad > $pam && rm $pam.wiredpad
 remove_old
-print "Installed. sudo now asks the iPad first; without it, Touch ID and the password work as before."
+print "Installed. sudo now asks Touch ID, on the iPad too if it has keys, even while WiredPad streams."

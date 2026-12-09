@@ -133,7 +133,7 @@
 "mac.signing.copy" = "公開鍵をコピー";
 "mac.signing.ssh.title" = "SSHで使う";
 "mac.signing.ssh.note" = "~/.ssh/configを切り替えます。オフで元に戻ります。";
-"mac.signing.sudo.note" = "コピーしたコマンドをターミナルで実行します。";
+"mac.signing.sudo.note" = "配信中でもこのMacのTouch IDで承認できます。鍵を作ると%1$@の%2$@でも承認できます。コピーしたコマンドをターミナルで実行します。";
 "mac.signing.ssh" = "%@が%@としてSSHにログイン";
 "mac.signing.sshsig" = "%@が%@の署名";
 "mac.signing.sshother" = "%@がSSH鍵を使用";
@@ -141,7 +141,7 @@
 "mac.signing.ssh.failed" = "~/.ssh/configを変更できませんでした: %@";
 "mac.signing.publickey" = "公開鍵";
 "mac.signing.publickey.note" = "ログインするサーバに登録してください。";
-"mac.signing.sudo.stale" = "古い鍵";
+"mac.signing.sudo.stale" = "更新が必要";
 "mac.signing.sudo.on" = "オン";
 "mac.signing.sudo.off" = "オフ";
 "mac.signing.sudo.copyon" = "有効化コマンドをコピー";

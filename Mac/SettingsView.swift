@@ -480,24 +480,24 @@ private struct SigningPane: View {
                 } header: {
                     Text("SSH")
                 }
+            }
 
-                Section {
-                    LabeledContent {
-                        if let command = model.sudoState == .on ? SudoSetup.uninstallCommand : SudoSetup.installCommand {
-                            Button(model.sudoState == .on ? "mac.signing.sudo.copyoff" : "mac.signing.sudo.copyon") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(command, forType: .string)
-                                model.copiedSudoCommand()
-                            }
+            Section {
+                LabeledContent {
+                    if let command = model.sudoState == .on ? SudoSetup.uninstallCommand : SudoSetup.installCommand {
+                        Button(model.sudoState == .on ? "mac.signing.sudo.copyoff" : "mac.signing.sudo.copyon") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(command, forType: .string)
+                            model.copiedSudoCommand()
                         }
-                    } label: {
-                        Text(model.sudoState == .on ? "mac.signing.sudo.on"
-                             : model.sudoState == .stale ? "mac.signing.sudo.stale" : "mac.signing.sudo.off")
-                        Text(L10n.tr("mac.signing.sudo.note", model.deviceNoun))
                     }
-                } header: {
-                    Text("sudo")
+                } label: {
+                    Text(model.sudoState == .on ? "mac.signing.sudo.on"
+                         : model.sudoState == .stale ? "mac.signing.sudo.stale" : "mac.signing.sudo.off")
+                    Text(L10n.tr("mac.signing.sudo.note", model.deviceNoun, model.biometryName))
                 }
+            } header: {
+                Text("sudo")
             }
         }
     }
@@ -511,33 +511,44 @@ private struct SigningPane: View {
 
 // MARK: - Diagnostics
 
+/// The figures that change every second. Only this section watches them, so the rest of the
+/// window is not drawn again each second.
+private struct StatsSection: View {
+    @ObservedObject var stats: SessionStats
+    let deviceNoun: String
+
+    var body: some View {
+        Section {
+            LabeledContent("mac.stat.encode") {
+                Text(stats.macReport.map {
+                    String(format: "%d fps · %.1f ms · %d Mbps", $0.frames, $0.averageProcessingMS, $0.bitRate / 1_000_000)
+                } ?? "–").monospacedDigit()
+            }
+            LabeledContent(L10n.tr("mac.stat.decode", deviceNoun)) {
+                Text(stats.ipadReport.map {
+                    String(format: "%d fps · %.1f ms · %d %@", $0.frames, $0.averageProcessingMS, $0.droppedFrames,
+                           L10n.tr("mac.stat.dropped"))
+                } ?? "–").monospacedDigit()
+            }
+            LabeledContent("mac.stat.touches") {
+                Text("\(stats.maxReceivedTouches) / \(stats.maxSentTouches)").monospacedDigit()
+            }
+            if !stats.links.isEmpty {
+                LabeledContent("mac.stat.links") { Text(stats.links).monospacedDigit() }
+            }
+        } header: {
+            Text("mac.stat.section")
+        }
+    }
+}
+
 private struct DiagnosticsPane: View {
     @ObservedObject var model: MacSession
 
     var body: some View {
         Pane {
             PaneHeader(symbol: "waveform.path.ecg", title: "mac.diagnostics.title", detail: "mac.header.diagnostics")
-            Section {
-                LabeledContent("mac.stat.encode") {
-                    Text(model.macReport.map {
-                        String(format: "%d fps · %.1f ms · %d Mbps", $0.frames, $0.averageProcessingMS, $0.bitRate / 1_000_000)
-                    } ?? "–").monospacedDigit()
-                }
-                LabeledContent(L10n.tr("mac.stat.decode", model.deviceNoun)) {
-                    Text(model.ipadReport.map {
-                        String(format: "%d fps · %.1f ms · %d %@", $0.frames, $0.averageProcessingMS, $0.droppedFrames,
-                               L10n.tr("mac.stat.dropped"))
-                    } ?? "–").monospacedDigit()
-                }
-                LabeledContent("mac.stat.touches") {
-                    Text("\(model.maxReceivedTouches) / \(model.maxSentTouches)").monospacedDigit()
-                }
-                if !model.linkDiagnostics.isEmpty {
-                    LabeledContent("mac.stat.links") { Text(model.linkDiagnostics).monospacedDigit() }
-                }
-            } header: {
-                Text("mac.stat.section")
-            }
+            StatsSection(stats: model.stats, deviceNoun: model.deviceNoun)
 
             Section {
                 Toggle(L10n.tr("mac.diagnostics.overlay", model.deviceNoun), isOn: Binding(

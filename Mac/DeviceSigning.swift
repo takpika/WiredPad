@@ -112,8 +112,10 @@ final class DeviceSigner: @unchecked Sendable {
     }
 
     /// Asks the iPad to sign, waiting until the user answers. Returns a DER signature, or nil
-    /// when the iPad is not there, the user declined, or it took too long.
-    func sign(_ data: Data, for purpose: SigningPurpose, reason: String, timeout: TimeInterval = 60) -> Data? {
+    /// when the iPad is not there, the user declined, or it took too long. When the socket
+    /// `requester` closes meanwhile, nobody wants the answer any more, and the iPad stops asking.
+    func sign(_ data: Data, for purpose: SigningPurpose, reason: String, timeout: TimeInterval = 60,
+              requester: Int32? = nil) -> Data? {
         let request = SignRequest(id: UUID(), purpose: purpose, reason: reason, data: data)
         guard let payload = try? JSONEncoder().encode(request) else { return nil }
         let answered = DispatchSemaphore(value: 0)
@@ -129,13 +131,41 @@ final class DeviceSigner: @unchecked Sendable {
         lock.unlock()
         guard let send else { return nil }
         send(.signRequest, payload)
-        if answered.wait(timeout: .now() + timeout) == .timedOut {
-            lock.lock()
-            pending[request.id] = nil
-            lock.unlock()
+        let stopWatching = requester.map { watchForClose(of: $0) { [weak self] in self?.cancel(request.id, send) } }
+        let result = answered.wait(timeout: .now() + timeout)
+        stopWatching?()
+        if result == .timedOut {
+            cancel(request.id, send)
             return nil
         }
         return signature
+    }
+
+    /// Calls `closed` once when the peer of `socket` goes away. Stop before closing `socket`.
+    private func watchForClose(of socket: Int32, _ closed: @escaping () -> Void) -> () -> Void {
+        let source = DispatchSource.makeReadSource(fileDescriptor: socket, queue: .global())
+        let stopped = DispatchSemaphore(value: 0)
+        source.setEventHandler {
+            var byte: UInt8 = 0
+            let peeked = recv(socket, &byte, 1, MSG_PEEK)
+            source.cancel()
+            if peeked <= 0 { closed() }
+        }
+        source.setCancelHandler { stopped.signal() }
+        source.resume()
+        return {
+            source.cancel()
+            stopped.wait()
+        }
+    }
+
+    private func cancel(_ id: UUID, _ send: (WireType, Data) -> Void) {
+        lock.lock()
+        let finish = pending.removeValue(forKey: id)
+        lock.unlock()
+        guard let finish else { return }
+        if let payload = try? JSONEncoder().encode(SignCancel(id: id)) { send(.signCancel, payload) }
+        finish(SignResponse(id: id, signature: nil, error: "cancelled"))
     }
 
     func receive(_ response: SignResponse) {

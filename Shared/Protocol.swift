@@ -63,6 +63,8 @@ enum WireType: UInt8 {
     case signRequest = 42
     /// iPad to Mac, a `SignResponse`.
     case signResponse = 43
+    /// Mac to iPad, a `SignCancel`: the prompt for a `SignRequest` is no longer wanted.
+    case signCancel = 44
 }
 
 enum LinkKind: String, Codable {
@@ -187,6 +189,11 @@ struct SignResponse: Codable {
     let id: UUID
     let signature: Data?
     let error: String?
+}
+
+/// Takes back a `SignRequest`, such as when sudo was approved on the Mac first.
+struct SignCancel: Codable {
+    let id: UUID
 }
 
 struct DisplayHello: Codable {

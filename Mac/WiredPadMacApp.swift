@@ -119,6 +119,21 @@ private struct StatusMenu: View {
 }
 
 
+/// The figures the diagnostics pane shows, which change every second while a session runs.
+/// They are apart from `MacSession` so that the menu bar and settings, which watch the session,
+/// are not drawn again each second: SwiftUI and AppKit keep a little memory for every redraw of
+/// an open settings window, and it added up to hundreds of megabytes a day.
+final class SessionStats: ObservableObject {
+    /// The last second's video figures from each side.
+    @Published fileprivate(set) var macReport: VideoTelemetry?
+    @Published fileprivate(set) var ipadReport: VideoTelemetry?
+    @Published fileprivate(set) var maxReceivedTouches = 0
+    @Published fileprivate(set) var maxSentTouches = 0
+    @Published fileprivate(set) var links = ""
+    fileprivate var nativeTouchEvents = 0
+    fileprivate var maxNativeTouches = 0
+}
+
 final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDelegate {
     /// "iPad" or "iPhone": the device connected now, or the last one, for the app's wording.
     @Published private(set) var deviceNoun = UserDefaults.standard.string(forKey: "WiredPad.deviceKind") ?? "iPad"
@@ -149,25 +164,16 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     @Published var running = false
     @Published private(set) var connecting = false
     @Published var displayID: UInt32 = 0
-    @Published var maxReceivedTouches = 0
-    @Published var maxSentTouches = 0
-    @Published var nativeTouchEvents = 0
-    @Published var maxNativeTouches = 0
     @Published var selfTestStatus = L10n.tr("mac.diagnostics.notrun")
     @Published var hidError: String?
     @Published var volumeError: String?
     @Published var brightnessDiagnostic = L10n.tr("mac.brightness.notrun")
-    @Published var macTelemetry = L10n.tr("mac.telemetry.waiting")
-    /// The last second's video figures from each side, for the diagnostics page.
-    @Published private(set) var macReport: VideoTelemetry?
-    @Published private(set) var ipadReport: VideoTelemetry?
-    @Published var ipadTelemetry = L10n.tr("ipad.telemetry.waiting",
-                                           UserDefaults.standard.string(forKey: "WiredPad.deviceKind") ?? "iPad")
     @Published var showDiagnostics = false
     @Published private(set) var displaySummary: String?
     @Published private(set) var route = WireSession.LinkStatus()
-    @Published private(set) var linkDiagnostics = ""
     @Published private(set) var pairedPads: [PairingStore.Peer] = []
+    /// Figures that change every second, kept out of this object's own changes.
+    let stats = SessionStats()
 
     let wireless = WirelessDirectory()
     /// SSH and sudo with keys on the iPad.
@@ -390,8 +396,8 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         view.addSubview(label)
         let recognizer = TouchProbeRecognizer { [weak self] count in
             guard let self else { return }
-            self.nativeTouchEvents += 1
-            self.maxNativeTouches = max(self.maxNativeTouches, count)
+            self.stats.nativeTouchEvents += 1
+            self.stats.maxNativeTouches = max(self.stats.maxNativeTouches, count)
         }
         view.addGestureRecognizer(recognizer)
         window.contentView = view
@@ -422,11 +428,11 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             : L10n.tr("mac.signing.setup.noipad", deviceNoun)
     }
 
-    /// Removes the keys, and with them the SSH setup that used them. sudo's is removed from a
-    /// terminal, so it must be off first.
+    /// Removes the keys, and with them the SSH setup that used them. sudo's copy is removed from
+    /// a terminal, so it must be gone first.
     func forgetSigning() {
         refreshSigning()
-        guard sudoState == .off else {
+        guard !SudoSetup.hasInstalledKey else {
             signingStatus = L10n.tr("mac.signing.sudo.first")
             return
         }
@@ -639,7 +645,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             }
         }
         route = status
-        linkDiagnostics = details
+        stats.links = details
         if status.usb || status.wifi {
             linklessSince = nil
         } else if linklessSince == nil {
@@ -1120,11 +1126,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         case WireType.telemetry.rawValue:
             guard let report = try? JSONDecoder().decode(VideoTelemetry.self, from: payload) else { return }
             updateForIPad(report)
-            DispatchQueue.main.async {
-                self.ipadTelemetry = L10n.tr("ipad.telemetry.report", self.deviceNoun, report.frames,
-                                             report.averageProcessingMS, report.droppedFrames)
-                self.ipadReport = report
-            }
+            DispatchQueue.main.async { self.stats.ipadReport = report }
         case WireType.deviceKeys.rawValue:
             if let keys = try? JSONDecoder().decode(DeviceKeys.self, from: payload) { signer.receive(keys) }
         case WireType.signResponse.rawValue:
@@ -1488,7 +1490,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         qualitySamples = [:]
         cableInterfaces = []
         wifiTarget = nil
-        linkDiagnostics = ""
+        stats.links = ""
         if let stream {
             Task { try? await stream.stopCapture() }
             self.stream = nil
@@ -1573,14 +1575,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                                 queuedBytes: report.queuedBytes, bitRate: report.bitRate)
         captureDrops = 0
         if let data = try? JSONEncoder().encode(report) { enqueueVideo(.telemetry, data) }
-        let currentTarget = targetFPS
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.macTelemetry = L10n.tr("mac.telemetry.report", report.frames, currentTarget,
-                                       report.averageProcessingMS, report.queuedBytes / 1024,
-                                       report.bitRate / 1_000_000)
-            self.macReport = report
-        }
+        DispatchQueue.main.async { [weak self] in self?.stats.macReport = report }
     }
 
     private func updateForIPad(_ report: VideoTelemetry) {
@@ -1700,14 +1695,17 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
 
     private func applyTouches(_ points: [TouchPoint]) {
         let active = Array(points.filter(\.down).prefix(10))
-        maxReceivedTouches = max(maxReceivedTouches, active.count)
+        // Only a new highest count is published, not every touch frame.
+        if active.count > stats.maxReceivedTouches { stats.maxReceivedTouches = active.count }
         if let touchDevice {
             let previous = hidSending
             hidSending = Task { @MainActor [weak self] in
                 await previous?.value
                 do {
                     try await touchDevice.send(active)
-                    self?.maxSentTouches = max(self?.maxSentTouches ?? 0, active.count)
+                    if let stats = self?.stats, active.count > stats.maxSentTouches {
+                        stats.maxSentTouches = active.count
+                    }
                 } catch {
                     self?.hidError = error.localizedDescription
                 }
