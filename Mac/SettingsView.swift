@@ -7,15 +7,17 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var model: MacSession
     @ObservedObject var driver: DriverExtensionController
+    @ObservedObject var permissions: Permissions
 
     enum Pane: String, CaseIterable, Identifiable {
-        case general, devices, signing, diagnostics
+        case general, devices, permissions, signing, diagnostics
         var id: Self { self }
 
         var title: LocalizedStringKey {
             switch self {
             case .general: return "mac.tab.general"
             case .devices: return "mac.tab.pairing"
+            case .permissions: return "mac.tab.permissions"
             case .signing: return "mac.tab.signing"
             case .diagnostics: return "mac.diagnostics.title"
             }
@@ -38,6 +40,7 @@ struct SettingsView: View {
                 switch pane {
                 case .general: GeneralPane(model: model, driver: driver)
                 case .devices: DevicesPane(model: model)
+                case .permissions: PermissionsPane(model: model, permissions: permissions, driver: driver)
                 case .signing: SigningPane(model: model)
                 case .diagnostics: DiagnosticsPane(model: model)
                 }
@@ -57,6 +60,7 @@ struct SettingsView: View {
         switch pane {
         case .general: return "gearshape"
         case .devices: return "ipad.and.iphone"
+        case .permissions: return "checkmark.shield"
         case .signing: return model.biometrySymbol
         case .diagnostics: return "waveform.path.ecg"
         }
@@ -133,22 +137,12 @@ private struct GeneralPane: View {
             if let hidError = model.hidError { problem("mac.error.hid", hidError) }
             if let volumeError = model.volumeError { problem("mac.error.volume", volumeError) }
 
-            if driver.isBundled || model.deviceSupportsHDR {
+            // Only a device that can show HDR is offered it.
+            if model.deviceSupportsHDR {
                 Section {
-                    // Only a device that can show HDR is offered it.
-                    if model.deviceSupportsHDR {
-                        Toggle(isOn: $model.hdrEnabled) {
-                            Text("mac.hdr.toggle")
-                            Text("mac.hdr.note")
-                        }
-                    }
-                    if driver.isBundled {
-                        LabeledContent {
-                            Button("mac.driver.activate") { driver.activate() }
-                        } label: {
-                            Text("mac.driver.title")
-                        }
-                        .help(driver.status)
+                    Toggle(isOn: $model.hdrEnabled) {
+                        Text("mac.hdr.toggle")
+                        Text("mac.hdr.note")
                     }
                 }
             }
@@ -506,6 +500,34 @@ private struct SigningPane: View {
     static func fingerprint(_ publicKey: Data) -> String {
         let digest = SHA256.hash(data: SSHKey.blob(publicKey))
         return "SHA256:" + Data(digest).base64EncodedString().trimmingCharacters(in: CharacterSet(charactersIn: "="))
+    }
+}
+
+// MARK: - Permissions
+
+/// What macOS has allowed WiredPad, to check at any time, and the way to allow what is missing.
+private struct PermissionsPane: View {
+    @ObservedObject var model: MacSession
+    let permissions: Permissions
+    let driver: DriverExtensionController
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Pane {
+            PaneHeader(symbol: "checkmark.shield", title: "mac.tab.permissions", detail: "mac.header.permissions")
+            PermissionSections(permissions: permissions, driver: driver, deviceNoun: model.deviceNoun)
+            Section {
+                LabeledContent {
+                    Button("mac.permissions.setup.open") {
+                        openWindow(id: SetupView.windowID)
+                        NSApp.activate()
+                    }
+                } label: {
+                    Text("mac.permissions.setup")
+                }
+            }
+        }
+        .modifier(RefreshingPermissions(permissions: permissions, driver: driver))
     }
 }
 

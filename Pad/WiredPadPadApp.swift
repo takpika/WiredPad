@@ -39,6 +39,8 @@ struct WiredPadPadApp: App {
                         }
                         .allowsHitTesting(false)
                     }
+                } else if !session.setupDone {
+                    PadWelcomeView(session: session)
                 } else {
                     PadWaitingView(session: session)
                 }
@@ -70,6 +72,71 @@ private struct CaptureStoppedView: View {
             }
             .foregroundStyle(.white)
             .padding(32)
+        }
+    }
+}
+
+/// The first screen: what else WiredPad needs, and what iPadOS will ask once it goes on. Until
+/// then nothing listens, so iPadOS's questions come after this explains them.
+private struct PadWelcomeView: View {
+    @ObservedObject var session: PadSession
+    private let device = UIDevice.current.model
+    private let macApp = URL(string: "https://github.com/takpika/WiredPad/releases")!
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: "macbook.and.ipad")
+                    .font(.system(size: 48, weight: .ultraLight))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .padding(.bottom, 6)
+                Text("ipad.welcome.title")
+                    .font(.largeTitle.weight(.semibold))
+                Text(L10n.tr("ipad.welcome.detail", device))
+                    .font(.title3)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+            VStack(alignment: .leading, spacing: 20) {
+                step(1, "ipad.welcome.mac", L10n.tr("ipad.welcome.mac.detail")) {
+                    Link(destination: macApp) {
+                        Text(verbatim: "github.com/takpika/WiredPad")
+                    }
+                    .font(.callout.weight(.medium))
+                }
+                step(2, "ipad.welcome.usb", L10n.tr("ipad.welcome.usb.detail", device)) { EmptyView() }
+                step(3, "ipad.welcome.wifi", L10n.tr("ipad.welcome.wifi.detail")) { EmptyView() }
+            }
+            Button {
+                session.finishSetup()
+            } label: {
+                Text("ipad.welcome.continue").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .tint(.white)
+            .foregroundStyle(.black)
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: 520)
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func step<Extra: View>(_ number: Int, _ title: LocalizedStringKey, _ detail: String,
+                                   @ViewBuilder extra: () -> Extra) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            Text(verbatim: "\(number)")
+                .font(.headline.monospacedDigit())
+                .foregroundStyle(.white.opacity(0.5))
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Text(detail)
+                    .font(.callout)
+                    .foregroundStyle(.white.opacity(0.65))
+                    .fixedSize(horizontal: false, vertical: true)
+                extra()
+            }
         }
     }
 }
@@ -234,8 +301,19 @@ final class PadSession: ObservableObject {
 
     private var deviceName: String { UIDevice.current.name }
 
+    /// Set once the welcome screen is passed. Nothing listens before, since listening is what
+    /// makes iPadOS ask for the local network and Bluetooth.
+    @Published private(set) var setupDone = UserDefaults.standard.bool(forKey: "WiredPad.setupDone")
+
     init() {
         pairedMacs = pairing.peers
+        if setupDone { start() }
+    }
+
+    func finishSetup() {
+        guard !setupDone else { return }
+        UserDefaults.standard.set(true, forKey: "WiredPad.setupDone")
+        setupDone = true
         start()
     }
 
@@ -265,6 +343,7 @@ final class PadSession: ObservableObject {
     }
 
     private func start() {
+        guard setupDone else { return }
         wifiMonitor.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async {
                 guard let self else { return }

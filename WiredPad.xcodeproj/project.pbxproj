@@ -32,6 +32,7 @@
 		9414ECA0CF0F6011A1000B86 /* USBLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 247DD07D98DCABC6A071868D /* USBLink.swift */; };
 		A0EF2309C62A1B124450FB45 /* DriverExtensionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D019FD5565AB6409C3320C20 /* DriverExtensionController.swift */; };
 		B46420529BC42452C41C968D /* Pairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D952348C48E6C9067948CC3 /* Pairing.swift */; };
+		BDA3E2EA7CED4C6AEF98CBB5 /* Permissions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19CA02F7A7E7643A1E90FF62 /* Permissions.swift */; };
 		C2E87375E3367BF916DDBEA6 /* USBMux.m in Sources */ = {isa = PBXBuildFile; fileRef = 703076D74D01B7A15D0A73D5 /* USBMux.m */; };
 		C705F602E2570F2C424D2705 /* Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 813CFB1DB9278128966F728B /* Protocol.swift */; };
 		CA154001E9AA683CA32D4180 /* SigningSetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA46090B10E5AB2E4054B645 /* SigningSetup.swift */; };
@@ -52,6 +53,7 @@
 		0D952348C48E6C9067948CC3 /* Pairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pairing.swift; sourceTree = "<group>"; };
 		0E36824FA6511015699A517D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		124ECA0ED15E8943669AC332 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		19CA02F7A7E7643A1E90FF62 /* Permissions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Permissions.swift; sourceTree = "<group>"; };
 		1A50D9055696E897A473C47C /* CoreBrightnessDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreBrightnessDevice.swift; sourceTree = "<group>"; };
 		1D170FBA7BF7B765EDDAF3B1 /* WiredPadPad.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WiredPadPad.entitlements; sourceTree = "<group>"; };
 		203FB9F88297C69C25787234 /* WiredPadMac-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "WiredPadMac-Bridging-Header.h"; sourceTree = "<group>"; };
@@ -113,6 +115,7 @@
 				6289D02E791A5967329EB6DA /* HardwareVideoEncoder.swift */,
 				124ECA0ED15E8943669AC332 /* Info.plist */,
 				6D1773657F6B2104AC5EED0C /* NetworkHintWatcher.swift */,
+				19CA02F7A7E7643A1E90FF62 /* Permissions.swift */,
 				BF240B139E6D88601D407DDE /* SettingsView.swift */,
 				BA46090B10E5AB2E4054B645 /* SigningSetup.swift */,
 				B93B99DC147CC6C904281A40 /* TouchDevice.m */,
@@ -286,6 +289,7 @@
 				0DC93866C4BAA5993200D9FC /* NetworkHint.swift in Sources */,
 				D2080684D75B0C7797D168FA /* NetworkHintWatcher.swift in Sources */,
 				B46420529BC42452C41C968D /* Pairing.swift in Sources */,
+				BDA3E2EA7CED4C6AEF98CBB5 /* Permissions.swift in Sources */,
 				C705F602E2570F2C424D2705 /* Protocol.swift in Sources */,
 				85183C9B8617A0673ADF5F58 /* Session.swift in Sources */,
 				5E69A1591192806C4AD50FC6 /* SettingsView.swift in Sources */,

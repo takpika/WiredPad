@@ -11,23 +11,34 @@ struct WiredPadMacApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            StatusMenu(model: delegate.model, wireless: delegate.model.wireless, driver: delegate.driver)
+            StatusMenu(model: delegate.model, wireless: delegate.model.wireless, driver: delegate.driver,
+                       permissions: delegate.permissions)
         } label: {
-            StatusIcon(model: delegate.model, delegate: delegate)
+            StatusIcon(model: delegate.model, driver: delegate.driver, permissions: delegate.permissions,
+                       delegate: delegate)
         }
         Settings {
-            SettingsView(model: delegate.model, driver: delegate.driver)
+            SettingsView(model: delegate.model, driver: delegate.driver, permissions: delegate.permissions)
         }
+        Window(Text("setup.window"), id: SetupView.windowID) {
+            SetupView(model: delegate.model, permissions: delegate.permissions, driver: delegate.driver)
+        }
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = MacSession()
     let driver = DriverExtensionController()
+    let permissions = Permissions()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         driver.onActivated = { [weak model] in model?.reattachTouch() }
-        model.startAutomatically()
+        driver.refresh()
+        // On first launch the setup comes first, and connecting waits for it.
+        // The menu bar icon opens it once SwiftUI can open windows.
+        model.startAutomatically(connect: Permissions.setupDone)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -35,6 +46,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     var openSettings: (() -> Void)?
+    var openWindow: ((String) -> Void)?
+
+    func openSetup() {
+        openWindow?(SetupView.windowID)
+        NSApp.activate()
+    }
 
     /// Opening the app again, from Finder or the Dock, shows its settings: it has no other window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -46,12 +63,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 private struct StatusIcon: View {
     @ObservedObject var model: MacSession
+    @ObservedObject var driver: DriverExtensionController
+    @ObservedObject var permissions: Permissions
     let delegate: AppDelegate
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Group {
-            if model.hidError != nil || model.volumeError != nil {
+            if model.hidError != nil || model.volumeError != nil
+                || missingRequiredPermission(driver: driver, permissions: permissions) {
                 Image(systemName: "ipad.landscape.badge.exclamationmark")
             } else if model.running {
                 Image(systemName: "ipad.landscape.badge.play")
@@ -60,7 +81,11 @@ private struct StatusIcon: View {
             }
         }
         // The icon is always there, so it lends the app delegate SwiftUI's way to open Settings.
-        .onAppear { delegate.openSettings = { openSettings() } }
+        .onAppear {
+            delegate.openSettings = { openSettings() }
+            delegate.openWindow = { openWindow(id: $0) }
+            if !Permissions.setupDone { delegate.openSetup() }
+        }
     }
 }
 
@@ -68,9 +93,20 @@ private struct StatusMenu: View {
     @ObservedObject var model: MacSession
     @ObservedObject var wireless: WirelessDirectory
     @ObservedObject var driver: DriverExtensionController
+    @ObservedObject var permissions: Permissions
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
+        if missingRequiredPermission(driver: driver, permissions: permissions) {
+            Button {
+                UserDefaults.standard.set(SettingsView.Pane.permissions.rawValue, forKey: "WiredPad.settingsPane")
+                openSettings()
+                NSApp.activate()
+            } label: {
+                Label(L10n.tr("mac.menu.permissions"), systemImage: "exclamationmark.triangle")
+            }
+            Divider()
+        }
         Text(model.running ? "mac.state.connected" :
                 (model.connecting ? "mac.state.connecting" : "mac.state.disconnected"))
         if model.running, let summary = model.displaySummary {
@@ -123,6 +159,12 @@ private struct StatusMenu: View {
 /// They are apart from `MacSession` so that the menu bar and settings, which watch the session,
 /// are not drawn again each second: SwiftUI and AppKit keep a little memory for every redraw of
 /// an open settings window, and it added up to hundreds of megabytes a day.
+/// Whether the driver or Screen Recording, without which WiredPad cannot work, is missing.
+func missingRequiredPermission(driver: DriverExtensionController, permissions: Permissions) -> Bool {
+    let driverMissing = driver.state != .on && driver.state != .notBundled && driver.state != .unknown
+    return driverMissing || permissions.screenRecording != .granted
+}
+
 final class SessionStats: ObservableObject {
     /// The last second's video figures from each side.
     @Published fileprivate(set) var macReport: VideoTelemetry?
@@ -405,13 +447,13 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         probeWindow = window
     }
 
-    func startAutomatically() {
+    func startAutomatically(connect: Bool = true) {
         try? FileManager.default.createDirectory(at: DeviceSigner.directory, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
         sshAgent.start()
         sudoBridge.start()
         signingSetup = signer.setup
-        if !manuallyStopped { start() }
+        if connect && !manuallyStopped { start() }
     }
 
     /// Asks the connected iPad to make keys for this Mac, after its user confirms there.
