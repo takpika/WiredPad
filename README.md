@@ -8,7 +8,13 @@ WiredPad lets you use an iPad as a touch screen for macOS 27. macOS 27 can deliv
 
 To make that possible, WiredPad creates a virtual Mac display at the iPad's native resolution and streams it to the iPad with hardware HEVC or H.264. The display follows the iPad: turn it to portrait, or resize the app's window, and the Mac display takes the new size. A HIDDriverKit extension sends the iPad's touches back as a digitizer attached to that display. The iPad's volume buttons also work as Mac volume keys.
 
-This repository contains source code, not a ready-to-install release. The display and native touch path has been verified on one macOS 27.2 Mac with an eighth-generation iPad running iPadOS 26. Other Macs, iPads, OS versions, and audio devices have not been tested.
+## Download
+
+Get the Mac app from [Releases](https://github.com/takpika/WiredPad/releases/latest). It is signed with Developer ID and notarized by Apple. Open the disk image, drag WiredPadMac to Applications, and open it; the first-run setup walks you through the permissions. It needs a Mac with Apple silicon and macOS 27.2 or later.
+
+The iPad app is not on the App Store yet, so for now you have to [build it with Xcode](#build-from-source).
+
+The display and native touch path has been verified on one macOS 27.2 Mac with an eighth-generation iPad running iPadOS 26. Other Macs, iPads, OS versions, and audio devices have not been tested.
 
 ## What works
 
@@ -26,8 +32,8 @@ This repository contains source code, not a ready-to-install release. The displa
 - `CGVirtualDisplay` and `CGSCopyDisplayUUID` are private macOS APIs. They can change or disappear in a system update. [Apple requires documented APIs for apps submitted for distribution](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/); this project is a development prototype, not an App Store submission.
 - Video capture uses ScreenCaptureKit. macOS requires Screen Recording permission and shows its screen-sharing indicator while streaming.
 - While anything captures the screen, macOS's `SecurityAgent` turns off Touch ID in its dialogs, so with WiredPad streaming they ask for the password. Only private entitlements exempt a capture from this, so WiredPad cannot avoid it. The sudo module gets around it by asking LocalAuthentication itself, which gives up that safeguard for sudo: Touch ID also works there while another app records the screen. The module still needs a finger on the sensor, shows the command, and does not ask in SSH sessions, after `su`, or during macOS Screen Sharing. Other dialogs, such as those in System Settings, still ask for the password.
-- Native touch needs Apple-granted HID Virtual Device and DriverKit entitlements, signing certificates, and matching provisioning profiles. Your own App IDs and profiles are required. The entitlements in this repository do not grant access by themselves.
-- No signed binaries or provisioning profiles are included. The iPad app is installed through Xcode for development.
+- If you build the Mac app yourself, native touch needs Apple-granted HID Virtual Device and DriverKit entitlements, signing certificates, and matching provisioning profiles. Your own App IDs and profiles are required. The entitlements in this repository do not grant access by themselves.
+- The repository includes no provisioning profiles. The iPad app is installed through Xcode for now.
 - Wi‑Fi traffic is encrypted with TLS using a separate pre-shared key for each paired Mac, so only paired Macs can connect. The USB listener on port 41027 accepts only connections through the USB tunnel. Pairing is open only while the iPad shows its waiting screen and pauses after repeated failures. Keys stay in each device's Keychain and are not synced. This design has not had an independent security review.
 - While on USB, the video is also sent over Wi‑Fi, which uses more Wi‑Fi bandwidth and battery. On weak Wi‑Fi the switch away from USB can still skip a few frames.
 - Physical volume-button detection on iPad uses observed system-volume changes and `MPVolumeView`. It restores the iPad volume after each press and when the session ends. Recheck this behavior after iPadOS updates.
@@ -37,7 +43,7 @@ This repository contains source code, not a ready-to-install release. The displa
 
 You need Xcode with the macOS 27.2 and iPadOS SDKs, [XcodeGen](https://github.com/yonaskolb/XcodeGen), an Apple Developer team, and the required development entitlements. [Apple explains how to request DriverKit entitlements](https://developer.apple.com/documentation/driverkit/requesting-entitlements-for-driverkit-development). The Mac host App ID needs HID Virtual Device and System Extension; the DriverKit App ID needs DriverKit, HID EventService, and Transport HID. Register an iPad App ID for development signing as well.
 
-The checked-in projects use `com.example.wiredpad` as a non-signable placeholder. Set the shared `WIREPAD_BUNDLE_PREFIX` build setting to a prefix you control, such as `com.yourname.wiredpad`. Xcode then derives `<prefix>.WiredPadMac`, `<prefix>.WiredPadPad`, and `<prefix>.WiredPadTouchDriver`; no tracked source file needs a personal App ID. If your registered IDs have another suffix, set `WIREPAD_HOST_BUNDLE_ID` and `WIREPAD_DRIVER_BUNDLE_ID` for the script, and use the matching iPad ID in Xcode. The host and driver IDs must share the same suffix after `WiredPadMac` and `WiredPadTouchDriver`.
+The checked-in projects use `com.example.wiredpad` as a non-signable placeholder. Set the shared `WIREPAD_BUNDLE_PREFIX` build setting to a prefix you control, such as `com.yourname.wiredpad`. Xcode then derives `<prefix>.macos`, `<prefix>.ios`, and `<prefix>.macos.driver`; no tracked source file needs a personal App ID. If your registered IDs differ, set `WIREPAD_HOST_BUNDLE_ID` and `WIREPAD_DRIVER_BUNDLE_ID` for the script, and use the matching iPad ID in Xcode. The script writes the driver ID into the Mac app's Info.plist, so the two IDs can be anything.
 
 1. Generate the Xcode projects: `xcodegen generate --spec project.yml` and `xcodegen generate --spec DriverKitPrototype/project.yml`. Generated generic projects are also checked in for browsing and unsigned builds.
 2. Build the Mac app and embedded driver with your own signing values:

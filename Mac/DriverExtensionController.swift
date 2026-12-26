@@ -3,8 +3,11 @@ import SystemExtensions
 
 final class DriverExtensionController: NSObject, ObservableObject, OSSystemExtensionRequestDelegate {
     static var identifier: String {
-        let host = Bundle.main.bundleIdentifier ?? "com.example.wiredpad.WiredPadMac"
-        return host.replacingOccurrences(of: ".WiredPadMac", with: ".WiredPadTouchDriver")
+        // The build writes the driver's ID into Info.plist; by default it is the app's ID plus ".driver".
+        if let id = Bundle.main.object(forInfoDictionaryKey: "WiredPadDriverBundleIdentifier") as? String, !id.isEmpty {
+            return id
+        }
+        return (Bundle.main.bundleIdentifier ?? "com.example.wiredpad.macos") + ".driver"
     }
 
     /// Where the driver stands with macOS, as last asked.

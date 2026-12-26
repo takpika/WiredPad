@@ -18,7 +18,7 @@ targets:
       base:
         SDKROOT: driverkit
         SUPPORTED_PLATFORMS: driverkit
-        PRODUCT_BUNDLE_IDENTIFIER: "$(WIREPAD_BUNDLE_PREFIX).WiredPadTouchDriver"
+        PRODUCT_BUNDLE_IDENTIFIER: "$(WIREPAD_BUNDLE_PREFIX).macos.driver"
         INFOPLIST_FILE: Info.plist
         CODE_SIGN_ENTITLEMENTS: WiredPadTouchDriver.entitlements
         HEADER_SEARCH_PATHS: '$(DERIVED_FILE_DIR)'

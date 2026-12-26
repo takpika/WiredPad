@@ -1,0 +1,95 @@
+name: Release
+
+# Push a tag like v0.1 to build the Mac app, sign it with Developer ID, notarize it and publish the
+# disk image as a GitHub release. The tag must match the version in Mac/Info.plist.
+# Run it by hand to do the same without publishing: the disk image is kept as an artifact.
+#
+# Secrets, in the environment "release" (they can sign and notarize this team's apps, nothing more):
+#   DEVELOPER_ID_P12, CERTIFICATE_PASSWORD   base64 of the certificate with its private key, and its password
+#   PROFILES_TGZ                             base64 of a .tar.gz holding the two Developer ID profiles
+#   ASC_KEY_P8, ASC_KEY_ID, ASC_ISSUER       App Store Connect API key, for the notary service
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: xcode-27
+    environment: release
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Mac/Info.plist)"
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME, but the app is $version"; exit 1; }
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Import the certificate, the profiles and the API key
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
+          PROFILES_TGZ: ${{ secrets.PROFILES_TGZ }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf %s "$DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign -f pkcs12 -k "$keychain"
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+
+          profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          mkdir -p "$profiles" "$RUNNER_TEMP/profiles"
+          printf %s "$PROFILES_TGZ" | base64 --decode | tar -xz -C "$RUNNER_TEMP/profiles"
+          cp "$RUNNER_TEMP"/profiles/*.provisionprofile "$profiles/"
+
+          (umask 077; printf %s "$ASC_KEY_P8" | base64 --decode > "$RUNNER_TEMP/asc.p8")
+
+      - name: Build, sign and notarize
+        env:
+          WIREPAD_BUNDLE_PREFIX: jp.takpika.wiredpad
+          WIREPAD_TEAM_ID: 7X8BLQTS87
+          WIREPAD_DRIVER_PROFILE: WiredPad Driver Developer ID
+          WIREPAD_HOST_PROFILE: WiredPad Mac Developer ID
+          WIREPAD_SIGNING_IDENTITY: 51E4249C3654C0D1F1748AD2F89D1E3A5FD2030A
+          WIREPAD_NOTARY_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          WIREPAD_NOTARY_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: |
+          export WIREPAD_DERIVED_ROOT="$RUNNER_TEMP/WiredPadReleaseData" WIREPAD_NOTARY_KEY="$RUNNER_TEMP/asc.p8"
+          DriverKitPrototype/release.sh
+
+      - name: Keep the disk image
+        uses: actions/upload-artifact@v4
+        with:
+          name: WiredPad
+          path: build/WiredPad-*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" build/WiredPad-*.dmg --verify-tag --title "WiredPad ${GITHUB_REF_NAME#v}" --notes-file .github/release-notes.md
+
+      - name: Remove the keys
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/asc.p8" "$RUNNER_TEMP/cert.p12"
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true

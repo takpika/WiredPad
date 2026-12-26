@@ -8,7 +8,13 @@ WiredPadは、iPadをmacOS 27のタッチスクリーンとして使うための
 
 そのために、iPadの実解像度に合わせた仮想ディスプレイをMacに作り、HEVCまたはH.264のハードウェア処理でiPadへ映像を送ります。iPadを縦向きにしたりアプリのウィンドウの大きさを変えたりすると、Mac側の画面もその大きさに変わります。iPadのタッチは、HIDDriverKit拡張がその画面に結び付いたデジタイザとしてMacへ返します。iPad本体の音量ボタンもMacの音量キーとして使えます。
 
-このリポジトリはソースコードです。インストール用の完成品ではありません。macOS 27.2のMacとiPadOS 26を搭載した第8世代iPadで動作を確認しました。他の機種やOSでは未検証です。
+## ダウンロード
+
+Mac版は[Releases](https://github.com/takpika/WiredPad/releases/latest)からダウンロードできます。Developer IDで署名し、Appleの公証を受けています。ディスクイメージを開いてWiredPadMacを「アプリケーション」へドラッグし、開いてください。必要な許可は初回セットアップで案内します。Appleシリコン搭載のMacと、macOS 27.2以降が必要です。
+
+iPad版はまだApp Storeにありません。今のところ、[Xcodeでビルド](#ソースからビルド)して入れます。
+
+macOS 27.2のMacとiPadOS 26を搭載した第8世代iPadで動作を確認しました。他の機種やOSでは未検証です。
 
 ## 動作確認済みの機能
 
@@ -26,8 +32,8 @@ WiredPadは、iPadをmacOS 27のタッチスクリーンとして使うための
 - 仮想画面の生成とUUID取得に、非公開の`CGVirtualDisplay`と`CGSCopyDisplayUUID`を使います。OS更新で動かなくなる可能性があります。[Appleは配布申請するアプリに文書化されたAPIの使用を求めています](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/)。これは開発用の試作です。
 - 映像取得はScreenCaptureKitを使用します。macOSの画面収録許可が必要で、接続中は画面共有の表示が出ます。
 - 画面がキャプチャされている間、macOSの`SecurityAgent`は認証ダイアログのTouch IDを止めるので、WiredPadの配信中はパスワード入力になります。この対象から外せるのは私有エンタイトルメントだけなので、WiredPad側では避けられません。sudoのモジュールはLocalAuthenticationを直接呼んでこれを回避します。sudoについてはこの保護を手放すことになり、他のアプリが画面を収録している間もTouch IDが使えます。それでもセンサーに指を置く必要があり、コマンドを表示し、SSH接続中、`su`のあと、macOSの画面共有中は確認を出しません。システム設定などの他のダイアログは、パスワード入力のままです。
-- 直接タッチには、Appleから付与されたHID Virtual DeviceとDriverKitの権限、署名証明書、対応するプロビジョニングプロファイルが必要です。リポジトリ内のエンタイトルメントファイルだけでは権限を得られません。
-- 署名済みアプリやプロビジョニングプロファイルは含めていません。iPad版は開発用にXcodeから入れます。
+- Mac版を自分でビルドする場合、直接タッチには、Appleから付与されたHID Virtual DeviceとDriverKitの権限、署名証明書、対応するプロビジョニングプロファイルが必要です。リポジトリ内のエンタイトルメントファイルだけでは権限を得られません。
+- プロビジョニングプロファイルはリポジトリに含めていません。iPad版は今のところXcodeから入れます。
 - Wi‑Fiの通信は、ペアリングしたMacごとに別の事前共有鍵を使うTLSで暗号化します。ペアリング済みのMac以外は接続できません。USB用のポート41027はUSBトンネル経由の接続だけを受け付けます。ペアリングはiPadが待機画面を表示している間だけ受け付け、失敗が続くと一時停止します。鍵は各端末のキーチェーンに保存し、同期しません。第三者によるセキュリティ監査は受けていません。
 - USB接続中も映像をWi‑Fiで並行して送るため、Wi‑Fiの帯域とバッテリーを多く使います。Wi‑Fiが弱いと、USBから切り替わる瞬間に数フレーム落ちることがあります。
 - iPadの音量ボタンは音量値の変化と`MPVolumeView`で検出します。押下後と接続終了時にiPad音量を戻します。iPadOS更新後は再確認が必要です。
@@ -37,7 +43,7 @@ WiredPadは、iPadをmacOS 27のタッチスクリーンとして使うための
 
 macOS 27.2とiPadOSのSDKを備えたXcode、[XcodeGen](https://github.com/yonaskolb/XcodeGen)、Apple Developerのチームと開発用権限が必要です。[DriverKit権限の申請方法](https://developer.apple.com/documentation/driverkit/requesting-entitlements-for-driverkit-development)を参照してください。MacホストのApp IDにはHID Virtual DeviceとSystem Extension、DriverKit用App IDにはDriverKit・HID EventService・Transport HIDの権限が必要です。iPad版のApp IDも登録してください。
 
-同梱するプロジェクトの`com.example.wiredpad`は署名に使わない仮IDです。共通ビルド設定`WIREPAD_BUNDLE_PREFIX`へ自分が管理する接頭辞（例: `com.yourname.wiredpad`）を指定すると、Mac・iPad・DriverKitのIDがそれぞれ`<prefix>.WiredPadMac`、`<prefix>.WiredPadPad`、`<prefix>.WiredPadTouchDriver`になります。個人のApp IDをリポジトリに書く必要はありません。登録済みIDに独自の接尾辞がある場合、ビルドスクリプトへ`WIREPAD_HOST_BUNDLE_ID`と`WIREPAD_DRIVER_BUNDLE_ID`を渡せます。ホストとドライバでは`WiredPadMac`と`WiredPadTouchDriver`より後の接尾辞を一致させてください。
+同梱するプロジェクトの`com.example.wiredpad`は署名に使わない仮IDです。共通ビルド設定`WIREPAD_BUNDLE_PREFIX`へ自分が管理する接頭辞（例: `com.yourname.wiredpad`）を指定すると、Mac・iPad・DriverKitのIDがそれぞれ`<prefix>.macos`、`<prefix>.ios`、`<prefix>.macos.driver`になります。個人のApp IDをリポジトリに書く必要はありません。登録済みIDが違う場合は、ビルドスクリプトへ`WIREPAD_HOST_BUNDLE_ID`と`WIREPAD_DRIVER_BUNDLE_ID`を渡せます。ドライバのIDはスクリプトがMacアプリのInfo.plistに書き込むので、2つのIDの形はそろえなくて構いません。
 
 1. `xcodegen generate --spec project.yml`と`xcodegen generate --spec DriverKitPrototype/project.yml`でXcodeプロジェクトを生成します。署名なしビルドや参照用の汎用プロジェクトも同梱しています。
 2. 自分の署名設定でMacアプリとドライバをビルドします。

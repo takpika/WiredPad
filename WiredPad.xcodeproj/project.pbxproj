@@ -356,9 +356,10 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "$(WIREPAD_BUNDLE_PREFIX).WiredPadMac";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WIREPAD_BUNDLE_PREFIX).macos";
 				SDKROOT = macosx;
 				SWIFT_OBJC_BRIDGING_HEADER = "Mac/WiredPadMac-Bridging-Header.h";
+				WIREPAD_DRIVER_BUNDLE_ID = "$(PRODUCT_BUNDLE_IDENTIFIER).driver";
 			};
 			name = Debug;
 		};
@@ -374,9 +375,10 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "$(WIREPAD_BUNDLE_PREFIX).WiredPadMac";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WIREPAD_BUNDLE_PREFIX).macos";
 				SDKROOT = macosx;
 				SWIFT_OBJC_BRIDGING_HEADER = "Mac/WiredPadMac-Bridging-Header.h";
+				WIREPAD_DRIVER_BUNDLE_ID = "$(PRODUCT_BUNDLE_IDENTIFIER).driver";
 			};
 			name = Release;
 		};
@@ -514,7 +516,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "$(WIREPAD_BUNDLE_PREFIX).WiredPadPad";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WIREPAD_BUNDLE_PREFIX).ios";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
 				TARGETED_DEVICE_FAMILY = 2;
@@ -532,7 +534,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "$(WIREPAD_BUNDLE_PREFIX).WiredPadPad";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WIREPAD_BUNDLE_PREFIX).ios";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
 				TARGETED_DEVICE_FAMILY = 2;
