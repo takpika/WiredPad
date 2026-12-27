@@ -1,0 +1,46 @@
+<!doctype html><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0}html,body{overflow:hidden}
+body{background:linear-gradient(160deg,#f1f2f4,#dfe2e7);font-family:"Hiragino Sans",sans-serif;color:#1d1f23;position:relative;width:var(--W);height:var(--H)}
+html[lang=en] body{font-family:BlinkMacSystemFont,system-ui,-apple-system,sans-serif}
+.kicker{position:absolute;left:150px;top:112px;font-size:54px;font-weight:500;color:#4c515a;white-space:nowrap}
+h1{position:absolute;left:146px;top:196px;font-size:124px;line-height:1.28;font-weight:700;letter-spacing:.01em;white-space:nowrap}
+h1 b{color:#0a6cff;font-weight:700}
+.brand{position:absolute;right:150px;top:112px;display:flex;align-items:center;gap:22px;font:600 54px BlinkMacSystemFont,system-ui,-apple-system,sans-serif}
+.brand img{width:76px;height:76px}
+.phone .brand{left:96px;right:auto;top:96px;font-size:46px;gap:18px}.phone .brand img{width:64px;height:64px}
+.phone .kicker{left:96px;top:216px;font-size:50px}.phone h1{left:92px;top:292px;font-size:var(--h1,124px)}
+/* Every size inside a device is a share of its screen width, var(--w). */
+.dev{position:absolute;left:var(--x);top:var(--y);width:calc(var(--w)*(1 + 2*var(--b)));padding:calc(var(--w)*var(--b));background:#0c0d0f;border-radius:calc(var(--w)*(var(--r) + var(--b)));box-shadow:0 0 0 calc(var(--w)*var(--rim)) #3a3d43,0 calc(var(--w)*.03) calc(var(--w)*.06) rgba(20,26,38,.34)}
+.ipad{--b:.0182;--r:.0205;--rim:.0025}.duo{--b:.0135;--r:.058;--rim:.0045}.iphone{--b:.029;--r:.141;--rim:.0095}
+.mac{--b:.0125;--r:.009;--rim:.0018;border-radius:calc(var(--w)*.0215) calc(var(--w)*.0215) 0 0}
+.screen{position:relative;border-radius:calc(var(--w)*var(--r));overflow:hidden}
+.screen>img{width:100%;display:block}
+.iphone .screen::after{content:"";position:absolute;left:35.6%;top:calc(var(--w)*.032);width:28.8%;height:calc(var(--w)*.084);border-radius:99px;background:#000}
+.mac::after{content:"";position:absolute;left:-7.5%;right:-7.5%;top:100%;height:calc(var(--w)*.03);background:linear-gradient(#d9dce1,#aeb3bb 60%,#8c919a);border-radius:calc(var(--w)*.004) calc(var(--w)*.004) calc(var(--w)*.03) calc(var(--w)*.03)}
+.screen svg{position:absolute;inset:0;width:100%;height:100%}
+.over{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+</style>
+<div class="kicker"></div><h1></h1><div class="brand"><img src="icon.png">WiredPad</div>
+<script>
+const s=JSON.parse(decodeURIComponent(location.hash.slice(1))),$=q=>document.querySelector(q),add=(e,h)=>e.insertAdjacentHTML('beforeend',h)
+document.documentElement.lang=s.lang;document.body.className=s.canvas[0]<2000?'phone':''
+document.body.style.setProperty('--W',s.canvas[0]+'px');document.body.style.setProperty('--H',s.canvas[1]+'px')
+if(s.h1)document.body.style.setProperty('--h1',s.h1+'px')
+$('.kicker').textContent=s.kicker;$('h1').innerHTML=s.title
+const defs='<defs><filter id="s" x="-60%" y="-60%" width="220%" height="220%"><feDropShadow dx="0" dy="5" stdDeviation="8" flood-opacity=".45"/></filter></defs>'
+// The cable is drawn first, so that both of its ends go behind the devices.
+if(s.cable)add(document.body,`<svg class="over"><path d="${s.cable}" fill="none" stroke="#b9bec7" stroke-width="${s.cableWidth}" stroke-linecap="round"/><path d="${s.cable}" fill="none" stroke="#fbfcfd" stroke-width="${s.cableWidth*.68}" stroke-linecap="round"/>${(s.plugs||[]).map(([x,y,w,h])=>`<rect x="${x-w/2}" y="${y-h/2}" width="${w}" height="${h}" rx="${Math.min(w,h)*.22}" fill="#fbfcfd" stroke="#b9bec7" stroke-width="5"/>`).join('')}</svg>`)
+for(const d of s.devices){const [pw,ph]=d.points
+ add(document.body,`<div class="dev ${d.kind}" style="--x:${d.x}px;--y:${d.y}px;--w:${d.w}px"><div class="screen" style="aspect-ratio:${pw}/${ph}"><img src="${d.image}"><svg viewBox="0 0 ${pw} ${ph}">${defs}${(d.touches||[]).map(t=>(t.length>2?trail(...t):slide(...t))+`<g filter="url(#s)">${dot(t[1])}</g>`).join('')}</svg></div></div>`)
+ if(d.pencil){const q=$('.dev:last-child .screen').getBoundingClientRect(),k=q.width/pw;add(document.body,pencil(q.x+d.pencil[0]*k,q.y+d.pencil[1]*k,d.pencil[2],d.pencil[3]))}}
+// Touches are drawn in the Mac screen's points: [photo centre, fingertip, degrees turned] or [start, fingertip].
+// The way each fingertip came widens toward the finger: an arc around the photo's centre, or a straight slide.
+function trail([cx,cy],[x,y],deg){const r=Math.hypot(x-cx,y-cy),a=Math.atan2(y-cy,x-cx);return ribbon(t=>{const b=a-deg*Math.PI/180*(1-t);return[cx+r*Math.cos(b),cy+r*Math.sin(b)]})}
+function slide(a,b){return ribbon(t=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t])}
+function ribbon(at){const n=26,A=at(0),B=at(1);let o='',i=''
+ for(let q=0;q<=n;q++){const t=q/n,p=at(t),e=at(t+.001),l=Math.hypot(e[0]-p[0],e[1]-p[1]),u=-(e[1]-p[1])/l,v=(e[0]-p[0])/l,w=2+30*t;o+=`${q?'L':'M'}${p[0]+u*w} ${p[1]+v*w} `;i=`L${p[0]-u*w} ${p[1]-v*w} `+i}
+ const id='t'+Math.round(B[0]*7+B[1]);return `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${A[0]}" y1="${A[1]}" x2="${B[0]}" y2="${B[1]}"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff" stop-opacity=".9"/></linearGradient><path d="${o}${i}Z" fill="url(#${id})" style="filter:drop-shadow(0 2px 5px rgba(0,0,0,.35))"/>`}
+function dot([x,y]){return `<circle cx="${x}" cy="${y}" r="34" fill="#c3c8d0"/><circle cx="${x}" cy="${y}" r="34" fill="none" stroke="#fff" stroke-width="5"/><circle cx="${x}" cy="${y}" r="21" fill="#fff"/>`}
+// A white pencil, tip at x,y, leaning by deg from the vertical, w thick.
+function pencil(x,y,deg,w){const h=w/2,L=w*19;return `<svg class="over"><defs><linearGradient id="pb"><stop offset="0" stop-color="#cfd3da"/><stop offset=".3" stop-color="#fff"/><stop offset=".7" stop-color="#f3f4f6"/><stop offset="1" stop-color="#b4b9c2"/></linearGradient><filter id="ps" x="-300%" width="700%" y="-10%" height="120%"><feDropShadow dx="${w*.35}" dy="${w*.45}" stdDeviation="${w*.35}" flood-color="#0b1220" flood-opacity=".38"/></filter></defs><g filter="url(#ps)"><g transform="translate(${x} ${y}) rotate(${-deg})"><path d="M0 0 C${-w*.07} ${w*.02} ${-w*.1} ${w*.1} ${-w*.13} ${w*.22} L${-h} ${w*1.75} V${L-h} Q${-h} ${L} 0 ${L} Q${h} ${L} ${h} ${L-h} V${w*1.75} L${w*.13} ${w*.22} C${w*.1} ${w*.1} ${w*.07} ${w*.02} 0 0Z" fill="url(#pb)"/><path d="M${-w*.37} ${w*1.25} Q0 ${w*1.36} ${w*.37} ${w*1.25}" fill="none" stroke="#a9aeb8" stroke-width="${w*.025}"/></g></g></svg>`}
+</script>

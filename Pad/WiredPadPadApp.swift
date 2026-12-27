@@ -84,6 +84,16 @@ private struct PadWelcomeView: View {
     private let macApp = URL(string: "https://github.com/takpika/WiredPad/releases")!
 
     var body: some View {
+        // An iPhone on its side is too short for all of it.
+        GeometryReader { screen in
+            ScrollView {
+                content.frame(maxWidth: .infinity, minHeight: screen.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 28) {
             VStack(alignment: .leading, spacing: 8) {
                 Image(systemName: "macbook.and.ipad")
@@ -119,7 +129,6 @@ private struct PadWelcomeView: View {
         .foregroundStyle(.white)
         .frame(maxWidth: 520)
         .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func step<Extra: View>(_ number: Int, _ title: LocalizedStringKey, _ detail: String,
@@ -273,7 +282,9 @@ final class PadSession: ObservableObject {
     private var volumeReady = false
     private var brightnessObservation: NSObjectProtocol?
     private var batteryObservations: [NSObjectProtocol] = []
+#if !APP_STORE
     private var accessoryBatteryReader: AccessoryBatteryReader?
+#endif
     private var sentAccessoryBatteries: [AccessoryBattery]?
     private var needsFreshConnection = false
 
@@ -838,13 +849,17 @@ final class PadSession: ObservableObject {
         }
         sendBatteryState()
         sentAccessoryBatteries = nil
+#if !APP_STORE
         accessoryBatteryReader = AccessoryBatteryReader { [weak self] accessories in
             self?.sendAccessoryBatteries(accessories)
         }
+#endif
     }
 
     private func stopBatteryReporting() {
+#if !APP_STORE
         accessoryBatteryReader = nil
+#endif
         sentAccessoryBatteries = nil
         batteryObservations.forEach { NotificationCenter.default.removeObserver($0) }
         batteryObservations = []
@@ -931,7 +946,7 @@ final class PadSession: ObservableObject {
     /// Makes this Mac's keys once the user confirms, and sends the Mac their public halves.
     private func setUpKeys(for session: WireSession) {
         guard session === self.session, let macID = sessionMacID else { return }
-        let reason = L10n.tr("ipad.signing.setup", sessionMacName ?? "Mac")
+        let reason = L10n.tr("ipad.signing.setup", sessionMacName ?? "Mac", UIDevice.current.model)
         signingQueue.async { [deviceName] in
             let answer: DeviceKeys
             do {

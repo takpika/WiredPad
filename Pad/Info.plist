@@ -14,8 +14,10 @@
 	<string>0.1</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>WiredPad uses Bluetooth to notice quickly when the iPad joins or leaves a Wi-Fi network.</string>
+	<string>WiredPad uses Bluetooth to notice quickly when your iPad or iPhone joins or leaves a Wi-Fi network.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_wiredpad._tcp</string>
@@ -24,7 +26,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>WiredPad uses Face ID to approve SSH logins and sudo on your Mac with a key that stays on this device.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>WiredPad uses the local network to connect your Mac and iPad over USB and Wi-Fi.</string>
+	<string>WiredPad uses the local network to connect your Mac to your iPad or iPhone over USB and Wi-Fi.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -32,6 +34,12 @@
 	</dict>
 	<key>UILaunchScreen</key>
 	<dict/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
 	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>
 		<string>UIInterfaceOrientationLandscapeLeft</string>

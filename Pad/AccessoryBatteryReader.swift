@@ -1,9 +1,11 @@
+#if !APP_STORE
 import Foundation
 import notify
 
 /// Reads the batteries of accessories paired with this device, such as Apple Pencil, from the
 /// system's power source list. iOS keeps those functions out of its SDK, so they are looked up
-/// at run time; without them the list stays empty.
+/// at run time; without them the list stays empty. App Review refuses them, so the App Store build
+/// (APP_STORE, set by appstore/build.sh) leaves this file out.
 final class AccessoryBatteryReader {
     /// Categories the Mac can't see on its own. AirPods and keyboards pair with the Mac too.
     private static let forwarded: Set<String> = ["Pencil"]
@@ -75,3 +77,4 @@ final class AccessoryBatteryReader {
         .sorted { $0.id < $1.id }
     }
 }
+#endif

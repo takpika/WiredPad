@@ -121,8 +121,8 @@
 "ipad.paired.done" = "完了";
 "ipad.paired.footer" = "削除したMacはWi‑Fiで接続できなくなります。USBで接続し直すと再びペアリングされます。";
 "mac.diagnostics.handover" = "Wi‑Fi切替";
-"ipad.signing.setup" = "「%@」がSSHとsudoにこのiPadの鍵を使えるようにします";
-"ipad.signing.nokey" = "このMac用の鍵がこのiPadにありません。Macからもう一度設定してください。";
+"ipad.signing.setup" = "「%1$@」がSSHとsudoにこの%2$@の鍵を使えるようにします";
+"ipad.signing.nokey" = "このMac用の鍵がこの%@にありません。Macからもう一度設定してください。";
 "mac.signing.none" = "%1$@の%2$@でSSHとsudo";
 "mac.signing.setup" = "設定…";
 "mac.signing.setup.waiting" = "%1$@で%2$@を使って確認してください。";

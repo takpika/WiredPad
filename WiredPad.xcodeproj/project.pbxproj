@@ -16,6 +16,7 @@
 		2A0A65F3D1D83A84A642DABD /* DeviceSigning.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA198FFEB92CDF4AD479E82E /* DeviceSigning.swift */; };
 		2FA8707A34B30641D6F958D8 /* Session.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C0DB2A3A85B2A3EB30D6D37 /* Session.swift */; };
 		3D4FAEB3DFC8DA24A268503F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6C10BB578D0605B27CAB91CB /* Assets.xcassets */; };
+		43ED0D13A4F57B75167E0609 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = CD3DC2B39FF4663508A5F1A1 /* PrivacyInfo.xcprivacy */; };
 		4682160D09A529DA2D3A2DD2 /* NetworkHint.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5067D03DB151377A78DD0AA8 /* NetworkHint.swift */; };
 		47E56BA5941F1ADD9D7A00E9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 34625D6758919E75F14C24FF /* Assets.xcassets */; };
 		5E69A1591192806C4AD50FC6 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF240B139E6D88601D407DDE /* SettingsView.swift */; };
@@ -84,6 +85,7 @@
 		BA46090B10E5AB2E4054B645 /* SigningSetup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SigningSetup.swift; sourceTree = "<group>"; };
 		BF240B139E6D88601D407DDE /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		C9124917300A43231C6B9183 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		CD3DC2B39FF4663508A5F1A1 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		CEE1D47B8644C3CEDDC5500E /* NetworkHintBeacon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkHintBeacon.swift; sourceTree = "<group>"; };
 		D019FD5565AB6409C3320C20 /* DriverExtensionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriverExtensionController.swift; sourceTree = "<group>"; };
 		D2F097D2EBAF319CA3A29520 /* AccessoryBatteryReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessoryBatteryReader.swift; sourceTree = "<group>"; };
@@ -173,6 +175,7 @@
 				93046CE68272D884D79659CE /* HardwareVideoDecoder.swift */,
 				0E36824FA6511015699A517D /* Info.plist */,
 				CEE1D47B8644C3CEDDC5500E /* NetworkHintBeacon.swift */,
+				CD3DC2B39FF4663508A5F1A1 /* PrivacyInfo.xcprivacy */,
 				1D170FBA7BF7B765EDDAF3B1 /* WiredPadPad.entitlements */,
 				6B2994BDE9FF9E31165D61B8 /* WiredPadPadApp.swift */,
 			);
@@ -258,6 +261,7 @@
 				47E56BA5941F1ADD9D7A00E9 /* Assets.xcassets in Resources */,
 				1B1CC25D4DD495066A3372A8 /* InfoPlist.strings in Resources */,
 				8BBEA09210185CD202BE5AEB /* Localizable.strings in Resources */,
+				43ED0D13A4F57B75167E0609 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -519,7 +523,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(WIREPAD_BUNDLE_PREFIX).ios";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
-				TARGETED_DEVICE_FAMILY = 2;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -537,7 +541,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(WIREPAD_BUNDLE_PREFIX).ios";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
-				TARGETED_DEVICE_FAMILY = 2;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};

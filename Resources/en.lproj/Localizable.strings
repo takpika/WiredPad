@@ -121,8 +121,8 @@
 "ipad.paired.done" = "Done";
 "ipad.paired.footer" = "A removed Mac can no longer connect over Wi‑Fi. Connecting it over USB pairs it again.";
 "mac.diagnostics.handover" = "Wi‑Fi handover";
-"ipad.signing.setup" = "Allow “%@” to use keys on this iPad for SSH and sudo";
-"ipad.signing.nokey" = "This iPad has no key for this Mac. Set it up again from the Mac.";
+"ipad.signing.setup" = "Allow “%1$@” to use keys on this %2$@ for SSH and sudo";
+"ipad.signing.nokey" = "This %@ has no key for this Mac. Set it up again from the Mac.";
 "mac.signing.none" = "Use %1$@ %2$@ for SSH and sudo";
 "mac.signing.setup" = "Set Up…";
 "mac.signing.setup.waiting" = "Confirm on the %1$@ with %2$@.";

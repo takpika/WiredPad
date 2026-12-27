@@ -1,6 +1,7 @@
 import Foundation
 import LocalAuthentication
 import Security
+import UIKit
 
 /// P-256 keys made in the Secure Enclave, one per Mac and purpose, made when the Mac sets them
 /// up. The private keys never leave it,
@@ -35,7 +36,7 @@ enum DeviceKeyStore {
                   let publicKey = SecKeyCopyPublicKey(key),
                   let data = SecKeyCopyExternalRepresentation(publicKey, nil) as Data? else {
                 throw NSError(domain: "WiredPad.signing", code: 5,
-                              userInfo: [NSLocalizedDescriptionKey: L10n.tr("ipad.signing.nokey")])
+                              userInfo: [NSLocalizedDescriptionKey: L10n.tr("ipad.signing.nokey", UIDevice.current.model)])
             }
             keys[purpose] = data
         }
@@ -50,7 +51,7 @@ enum DeviceKeyStore {
                      context: LAContext) throws -> Data {
         guard let key = privateKey(purpose, mac: mac, context: context), let access = accessControl() else {
             throw NSError(domain: "WiredPad.signing", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: L10n.tr("ipad.signing.nokey")])
+                          userInfo: [NSLocalizedDescriptionKey: L10n.tr("ipad.signing.nokey", UIDevice.current.model)])
         }
         let confirmed = DispatchSemaphore(value: 0)
         var failure: Error?
