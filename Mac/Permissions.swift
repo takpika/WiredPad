@@ -272,6 +272,8 @@ struct PermissionSections<Middle: View>: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
 
+        SoundDriverSection(driver: .shared, deviceNoun: deviceNoun)
+
         Section {
             Toggle(isOn: Binding(get: { permissions.openAtLogin != .notAsked },
                                  set: { permissions.setOpenAtLogin($0) })) {
@@ -320,6 +322,41 @@ extension PermissionSections where Middle == EmptyView {
     }
 }
 
+/// The audio driver, which nothing else needs: the way to install it, and to remove it again.
+private struct SoundDriverSection: View {
+    @ObservedObject var driver: AudioDriverInstaller
+    let deviceNoun: String
+
+    var body: some View {
+        if driver.state != .notBundled {
+            Section {
+                PermissionRow(title: "sound.driver", detail: detail, granted: driver.state == .on) {
+                    Button(driver.state == .outdated ? "permission.update" : "sound.driver.install") { driver.install() }
+                        .disabled(driver.working)
+                }
+                if driver.state == .on {
+                    Button("sound.driver.remove") { driver.remove() }
+                        .disabled(driver.working)
+                }
+            } header: {
+                Text("sound.section")
+            } footer: {
+                if let error = driver.error {
+                    Text(error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    private var detail: String {
+        switch driver.state {
+        case .on: return L10n.tr("sound.driver.on", deviceNoun)
+        case .outdated: return L10n.tr("permission.driver.outdated")
+        default: return L10n.tr("sound.driver.note", deviceNoun)
+        }
+    }
+}
+
 /// Keeps the permissions current while a view showing them is on screen: System Settings
 /// changes them without telling the app.
 struct RefreshingPermissions: ViewModifier {
@@ -331,6 +368,7 @@ struct RefreshingPermissions: ViewModifier {
             while !Task.isCancelled {
                 permissions.refresh()
                 driver.refresh()
+                AudioDriverInstaller.shared.refresh()
                 try? await Task.sleep(for: .seconds(2))
             }
         }

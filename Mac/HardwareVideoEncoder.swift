@@ -18,18 +18,29 @@ final class HardwareVideoEncoder {
     let hdr: Bool
     let width: Int
     let height: Int
+    /// The video is this much smaller than the pictures given, along each side.
+    let scale: Double
     private(set) var frameRate: Int
     private(set) var bitRate: Int
+    /// How often a whole picture is sent. Every link delivers all there is, so a decoder needs
+    /// one only to start with, or to recover from an error of its own.
+    var keyFrameSeconds = 2 {
+        didSet { if keyFrameSeconds != oldValue { setFrameRate(frameRate) } }
+    }
 
     private var session: VTCompressionSession?
     private let onPacket: (WireType, Data) -> Void
     private var lastFormat: VideoFormat?
+    private var beginsAnew = false
     private let statsLock = NSLock()
     private var completedFrames = 0
     private var failedFrames = 0
+    private var skippedFrames = 0
+    private var lastBytes: Int?
+    private var lastTime = CMTime.invalid
     private var totalEncodeMS = 0.0
 
-    init(codec: String, hdr: Bool = false, width: Int, height: Int, frameRate: Int,
+    init(codec: String, hdr: Bool = false, width: Int, height: Int, frameRate: Int, scale: Double = 1,
          onPacket: @escaping (WireType, Data) -> Void) throws {
         guard codec == "hevc" || codec == "h264", !hdr || codec == "hevc" else {
             throw HardwareVideoEncoderError.operation("encode.stage.codec", -1)
@@ -38,14 +49,17 @@ final class HardwareVideoEncoder {
         self.hdr = hdr
         self.width = width
         self.height = height
+        self.scale = scale
         self.frameRate = frameRate
-        self.bitRate = min(36_000_000, max(8_000_000, width * height * frameRate / 10))
+        self.bitRate = min(VideoRate.untested, max(8_000_000, width * height * frameRate / 10))
         self.onPacket = onPacket
 
         // Low-latency rate control encodes each frame as it arrives, without holding frames
         // back to even out the bit rate. Fall back to the normal mode where it is unsupported.
         var created: VTCompressionSession?
         var status: OSStatus = -1
+        // The encoder makes larger pictures fit by itself.
+        let codedWidth = Self.coded(width, scale), codedHeight = Self.coded(height, scale)
         for lowLatency in [true, false] {
             var specification: [String: Any] = [
                 kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true
@@ -53,7 +67,7 @@ final class HardwareVideoEncoder {
             if lowLatency { specification[kVTVideoEncoderSpecification_EnableLowLatencyRateControl as String] = true }
             status = VTCompressionSessionCreate(
                 allocator: kCFAllocatorDefault,
-                width: Int32(width), height: Int32(height),
+                width: Int32(codedWidth), height: Int32(codedHeight),
                 codecType: codec == "hevc" ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
                 encoderSpecification: specification as CFDictionary, imageBufferAttributes: nil,
                 compressedDataAllocator: nil, outputCallback: hardwareEncodeOutput,
@@ -100,21 +114,59 @@ final class HardwareVideoEncoder {
         guard status == noErr else { throw HardwareVideoEncoderError.operation("encode.stage.setting", status) }
     }
 
-    func encode(_ sample: CMSampleBuffer) throws {
+    /// Video has an even number of pixels each way.
+    private static func coded(_ length: Int, _ scale: Double) -> Int {
+        scale == 1 ? length : Int((Double(length) * scale / 2).rounded()) * 2
+    }
+
+    /// The same encoder for smaller or larger video.
+    func scaled(to scale: Double) throws -> HardwareVideoEncoder {
+        try HardwareVideoEncoder(codec: codec, hdr: hdr, width: width, height: height,
+                                 frameRate: frameRate, scale: scale, onPacket: onPacket)
+    }
+
+    func isAlike(_ other: HardwareVideoEncoder) -> Bool {
+        codec == other.codec && hdr == other.hdr && width == other.width && height == other.height
+    }
+
+    /// Goes on in place of another one, which has then sent everything it had. The iPad has
+    /// nothing of this size, so it begins with a whole picture.
+    func takeOver(from other: HardwareVideoEncoder) {
+        setBitRate(other.bitRate, floor: 0)
+        if frameRate != other.frameRate { setFrameRate(other.frameRate) }
+        keyFrameSeconds = other.keyFrameSeconds
+        if let session = other.session { VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid) }
+        lastFormat = nil
+        beginsAnew = true
+    }
+
+    /// Encodes a picture, or the same one again `delay` seconds after it was captured.
+    func encode(_ sample: CMSampleBuffer, after delay: TimeInterval = 0) throws {
         guard let session, let pixel = CMSampleBufferGetImageBuffer(sample) else { return }
+        var time = CMSampleBufferGetPresentationTimeStamp(sample)
+        if delay > 0 { time = CMTimeAdd(time, CMTime(seconds: delay, preferredTimescale: 100_000)) }
+        if lastTime.isValid, time <= lastTime { time = CMTimeAdd(lastTime, CMTime(value: 1, timescale: 1000)) }
+        lastTime = time
         let refcon = Unmanaged.passRetained(NSNumber(value: ProcessInfo.processInfo.systemUptime)).toOpaque()
+        let whole = beginsAnew ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
+        beginsAnew = false
         let status = VTCompressionSessionEncodeFrame(
             session, imageBuffer: pixel,
-            presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(sample),
-            duration: .invalid, frameProperties: nil, sourceFrameRefcon: refcon, infoFlagsOut: nil
+            presentationTimeStamp: time,
+            duration: .invalid, frameProperties: whole, sourceFrameRefcon: refcon, infoFlagsOut: nil
         )
         if status != noErr { Unmanaged<NSNumber>.fromOpaque(refcon).release() }
         guard status == noErr else { throw HardwareVideoEncoderError.operation("encode.stage.frame", status) }
     }
 
-    func setBitRate(_ value: Int) {
+    /// The most the picture has use for, in bits per second.
+    var enoughBitRate: Int {
+        VideoRate.enough(width: Self.coded(width, scale), height: Self.coded(height, scale), frameRate: frameRate)
+    }
+
+    func setBitRate(_ value: Int, floor: Int = 4_000_000) {
         guard let session else { return }
-        let adjusted = min(36_000_000, max(4_000_000, value))
+        let adjusted = min(enoughBitRate, max(floor, value))
         if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
                                 value: adjusted as CFNumber) == noErr {
             bitRate = adjusted
@@ -127,7 +179,7 @@ final class HardwareVideoEncoder {
                                 value: value as CFNumber) == noErr {
             frameRate = value
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval,
-                                 value: (value * 2) as CFNumber)
+                                 value: (value * keyFrameSeconds) as CFNumber)
         }
     }
 
@@ -143,12 +195,30 @@ final class HardwareVideoEncoder {
         return report
     }
 
+    /// How many frames the encoder left out since the last call, as it does when the picture
+    /// changes by more than its bit rate has room for.
+    func takeSkippedFrames() -> Int {
+        statsLock.lock(); defer { statsLock.unlock() }
+        defer { skippedFrames = 0 }
+        return skippedFrames
+    }
+
+    /// How large the last frame came out, or nil if the encoder left it out.
+    var lastFrameBytes: Int? {
+        statsLock.lock(); defer { statsLock.unlock() }
+        return lastBytes
+    }
+
     fileprivate func finishFrame(start: Double, status: OSStatus, sample: CMSampleBuffer?) {
         statsLock.lock()
+        lastBytes = status == noErr ? sample.map(CMSampleBufferGetTotalSampleSize) : nil
         if status == noErr, sample != nil {
             completedFrames += 1
             totalEncodeMS += (ProcessInfo.processInfo.systemUptime - start) * 1000
-        } else { failedFrames += 1 }
+        } else {
+            failedFrames += 1
+            skippedFrames += 1
+        }
         statsLock.unlock()
         if let sample, status == noErr { receive(sample) }
     }
@@ -173,7 +243,8 @@ final class HardwareVideoEncoder {
                 guard result == noErr, let pointer else { return }
                 sets.append(Data(bytes: pointer, count: size))
             }
-            let format = VideoFormat(codec: codec, width: width, height: height, parameterSets: sets)
+            let format = VideoFormat(codec: codec, width: Self.coded(width, scale), height: Self.coded(height, scale),
+                                     parameterSets: sets)
             if format != lastFormat {
                 lastFormat = format
                 if let encoded = try? JSONEncoder().encode(format) { onPacket(.videoFormat, encoded) }

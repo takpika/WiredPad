@@ -1,7 +1,7 @@
 #import <Foundation/Foundation.h>
 #include <stdint.h>
 
-uint32_t WiredPadCreateDisplay(uint32_t width, uint32_t height, uint32_t logicalWidth, uint32_t logicalHeight, uint32_t refreshRate, uint32_t pixelsPerInch, BOOL hdr, BOOL wideColor);
+uint32_t WiredPadCreateDisplay(uint32_t width, uint32_t height, uint32_t screenWidth, uint32_t screenHeight, uint32_t room, uint32_t logicalWidth, uint32_t logicalHeight, uint32_t refreshRate, uint32_t pixelsPerInch, uint32_t serial, BOOL hdr, BOOL wideColor);
 BOOL WiredPadResizeDisplay(uint32_t width, uint32_t height, uint32_t logicalWidth, uint32_t logicalHeight, uint32_t refreshRate);
 void WiredPadDestroyDisplay(void);
 const char *WiredPadDisplayError(void);
@@ -10,8 +10,10 @@ int WiredPadNativeBrightnessCapability(uint32_t displayID);
 int WiredPadReplugDisplay(uint32_t displayID);
 int WiredPadConnectUSB(uint16_t port);
 const char *WiredPadUSBError(void);
+NSString *WiredPadRunAsAdministrator(NSString *tool, NSArray<NSString *> *arguments, NSString *prompt, OSStatus *status);
 NSData *WiredPadTouchReportDescriptor(void);
 NSData *WiredPadPenReportDescriptor(void);
+NSData *WiredPadTrackpadReportDescriptor(void);
 
 // IOKit's power source registration. IOPSKeys.h documents it; IOPowerSources.h leaves it out.
 #include <IOKit/IOReturn.h>

@@ -39,7 +39,11 @@ public:
     static IOHIDEvent *vendorDefinedEvent(uint64_t timestamp, uint32_t usagePage, uint32_t usage,
                                           uint32_t version, uint8_t *data, uint32_t length,
                                           uint32_t options);
+    static IOHIDEvent *scrollEventWithFixed(uint64_t timestamp, IOFixed x, IOFixed y, IOFixed z,
+                                            uint32_t options);
     void setIntegerValue(uint32_t field, uint64_t value);
+    void setFixedValue(uint32_t field, IOFixed value);
+    void appendChild(IOHIDEvent *child);
 };
 
 namespace {
@@ -135,6 +139,77 @@ static_assert(sizeof(EventRecord) == 0x7C, "event record layout");
 constexpr uint32_t eventTypeGenericGesture = 0x27;
 constexpr uint32_t fieldGenericGestureType = 0x270000, fieldGenericGestureTapCount = 0x270001;
 constexpr uint64_t genericGestureTap = 0;
+
+// The trackpad's events. An event's options hold its phase from bit 24 and, for a scroll, its
+// momentum from bit 28.
+constexpr uint32_t phaseShift = 24, momentumShift = 28;
+constexpr uint32_t eventTypeScale = 7, fieldScaleZ = 0x70002;
+constexpr uint32_t eventTypeVelocity = 9, fieldVelocityX = 0x90000, fieldVelocityY = 0x90001;
+constexpr uint32_t eventTypeDockSwipe = 23;
+constexpr uint32_t fieldDockSwipeMotion = 0x170001, fieldDockSwipeProgress = 0x170002,
+                   fieldDockSwipeFlavor = 0x170005;
+constexpr uint64_t flavorDock = 3;
+constexpr uint8_t phaseEnded = 4, motionVertical = 2;
+
+int32_t read32(const uint8_t *bytes) {
+    return int32_t(uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) | (uint32_t(bytes[2]) << 16) |
+                   (uint32_t(bytes[3]) << 24));
+}
+
+int16_t read16(const uint8_t *bytes) {
+    return int16_t(uint16_t(bytes[0]) | (uint16_t(bytes[1]) << 8));
+}
+}
+
+/// Reports 4 to 7: the trackpad on the iPad's screen. The Mac app has already worked out the
+/// gestures; each report becomes the event macOS's own trackpad driver sends for it, so the
+/// Mac's tracking and scrolling speeds apply and apps see the scroll's phases.
+void WiredPadTouchDriver::handleTrackpad(uint64_t timestamp, uint8_t *report, uint32_t reportLength) {
+    const uint8_t *data = report + 1;
+    switch (report[0]) {
+    case 4:
+        if (reportLength < 6) return;
+        dispatchRelativePointerEvent(timestamp, IOFixed(read16(data + 1)) * 65536,
+                                     IOFixed(read16(data + 3)) * 65536, data[0] & 7, 0, true);
+        return;
+    case 5:
+        if (reportLength < 11) return;
+        if (IOHIDEvent *scroll = IOHIDEvent::scrollEventWithFixed(
+                timestamp, read32(data + 2), read32(data + 6), 0,
+                (uint32_t(data[0]) << phaseShift) | (uint32_t(data[1]) << momentumShift))) {
+            dispatchEvent(scroll);
+            scroll->release();
+        }
+        return;
+    case 6:
+        if (reportLength < 6) return;
+        if (IOHIDEvent *scale = IOHIDEvent::withType(eventTypeScale, timestamp, 0,
+                                                     uint32_t(data[0]) << phaseShift)) {
+            scale->setFixedValue(fieldScaleZ, read32(data + 1));
+            dispatchEvent(scale);
+            scale->release();
+        }
+        return;
+    case 7:
+        if (reportLength < 11) return;
+        if (IOHIDEvent *swipe = IOHIDEvent::withType(eventTypeDockSwipe, timestamp, 0,
+                                                     uint32_t(data[0]) << phaseShift)) {
+            swipe->setIntegerValue(fieldDockSwipeMotion, data[1]);
+            swipe->setIntegerValue(fieldDockSwipeFlavor, flavorDock);
+            swipe->setFixedValue(fieldDockSwipeProgress, read32(data + 2));
+            // Without the speed the fingers left at, macOS takes every swipe back.
+            if (IOHIDEvent *velocity = data[0] == phaseEnded
+                    ? IOHIDEvent::withType(eventTypeVelocity, timestamp, 0, 0) : nullptr) {
+                velocity->setFixedValue(data[1] == motionVertical ? fieldVelocityY : fieldVelocityX,
+                                        read32(data + 6));
+                swipe->appendChild(velocity);
+                velocity->release();
+            }
+            dispatchEvent(swipe);
+            swipe->release();
+        }
+        return;
+    }
 }
 
 /// Report 2 holds one Apple Pencil: flags, x and y as 16.16 fixed point points on the global
@@ -330,6 +405,10 @@ void WiredPadTouchDriver::handleReport(uint64_t timestamp, uint8_t *report,
     }
     if (type == kIOHIDReportTypeInput && reportID == 2 && report) {
         handlePen(timestamp, report, reportLength);
+        return;
+    }
+    if (type == kIOHIDReportTypeInput && reportID >= 4 && reportID <= 7 && report && reportLength) {
+        handleTrackpad(timestamp, report, reportLength);
         return;
     }
     if (type == kIOHIDReportTypeInput && reportID == 3) {

@@ -72,6 +72,15 @@ codesign --force "$timestamp" --sign "$WIREPAD_SIGNING_IDENTITY" --options runti
   "$project_root/PAM/pam_wiredpad.m" -o "$app/Contents/Resources/pam_wiredpad.so"
 codesign --force "$timestamp" --sign "$WIREPAD_SIGNING_IDENTITY" "$app/Contents/Resources/pam_wiredpad.so"
 cp "$project_root/PAM/install.sh" "$app/Contents/Resources/install-sudo.sh"
+# The audio driver, which the app installs when asked to.
+audio="$app/Contents/Resources/WiredPadAudio.driver"
+rm -rf "$audio"
+mkdir -p "$audio/Contents/MacOS"
+cp "$project_root/AudioDriver/Info.plist" "$audio/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $host_id.audio" "$audio/Contents/Info.plist"
+/usr/bin/clang -O2 -bundle -fvisibility=hidden -mmacosx-version-min=15.0 -arch arm64 -arch x86_64 \
+  -framework CoreFoundation "$project_root/AudioDriver/WiredPadAudio.c" -o "$audio/Contents/MacOS/WiredPadAudio"
+codesign --force "$timestamp" --sign "$WIREPAD_SIGNING_IDENTITY" --options runtime "$audio"
 codesign --force "$timestamp" --sign "$WIREPAD_SIGNING_IDENTITY" \
   --entitlements "$project_root/Mac/WiredPadMac-DriverKit.entitlements" \
   --options runtime "$app"

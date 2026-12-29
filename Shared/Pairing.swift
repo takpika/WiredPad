@@ -90,18 +90,20 @@ final class PairingStore {
 /// Encrypted, mutually authenticated Wi-Fi transport. Each Mac has its own pre-shared key,
 /// identified by the Mac's ID, so a Mac can be removed without re-pairing the others.
 enum SecureTransport {
-    static func clientParameters(macID: String, key: Data) -> NWParameters {
+    /// `identity` is the ID of the side that connects: the Mac's, or the iPad's when it calls.
+    static func clientParameters(identity: String, key: Data, isDatagram: Bool = false) -> NWParameters {
         let tls = NWProtocolTLS.Options()
-        addKey(key, identity: macID, to: tls)
-        return parameters(tls)
+        addKey(key, identity: identity, to: tls)
+        return parameters(tls, isDatagram: isDatagram)
     }
 
     /// Offering peer-to-peer Wi-Fi keeps AWDL running, which slows the Wi-Fi network, so the
     /// listener offers it only when asked.
-    static func serverParameters(keys: [(identity: String, key: Data)], peerToPeer: Bool) -> NWParameters {
+    static func serverParameters(keys: [(identity: String, key: Data)], peerToPeer: Bool,
+                                 isDatagram: Bool = false) -> NWParameters {
         let tls = NWProtocolTLS.Options()
         for entry in keys { addKey(entry.key, identity: entry.identity, to: tls) }
-        let parameters = parameters(tls)
+        let parameters = parameters(tls, isDatagram: isDatagram)
         parameters.includePeerToPeer = peerToPeer
         return parameters
     }
@@ -123,15 +125,16 @@ enum SecureTransport {
                                                 identityData as __DispatchData)
     }
 
-    private static func parameters(_ tls: NWProtocolTLS.Options) -> NWParameters {
+    /// Over UDP this is DTLS, with the same keys and the same cipher.
+    private static func parameters(_ tls: NWProtocolTLS.Options, isDatagram: Bool) -> NWParameters {
         let options = tls.securityProtocolOptions
         sec_protocol_options_append_tls_ciphersuite(options,
             tls_ciphersuite_t(rawValue: UInt16(TLS_PSK_WITH_AES_128_GCM_SHA256))!)
-        sec_protocol_options_set_min_tls_protocol_version(options, .TLSv12)
-        sec_protocol_options_set_max_tls_protocol_version(options, .TLSv12)
+        sec_protocol_options_set_min_tls_protocol_version(options, isDatagram ? .DTLSv12 : .TLSv12)
+        sec_protocol_options_set_max_tls_protocol_version(options, isDatagram ? .DTLSv12 : .TLSv12)
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
-        let parameters = NWParameters(tls: tls, tcp: tcp)
+        let parameters = isDatagram ? NWParameters(dtls: tls, udp: .init()) : NWParameters(tls: tls, tcp: tcp)
         parameters.includePeerToPeer = true
         // Marks the traffic as real-time video, so Wi-Fi and AWDL schedule it ahead of bulk data.
         parameters.serviceClass = .interactiveVideo

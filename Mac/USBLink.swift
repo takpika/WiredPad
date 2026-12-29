@@ -56,7 +56,7 @@ final class USBLink: WireLink {
         onClose?()
     }
 
-    private var isClosed: Bool {
+    var isClosed: Bool {
         lock.lock(); defer { lock.unlock() }
         return closed
     }

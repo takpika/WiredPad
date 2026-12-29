@@ -43,6 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         WiredPadDestroyDisplay()
+        RemoteSpeaker.removeLeftovers()
+        RemoteSpeaker.finish()
     }
 
     var openSettings: (() -> Void)?
@@ -128,6 +130,13 @@ private struct StatusMenu: View {
             get: { model.running || model.connecting },
             set: { $0 ? model.start() : model.stop() }
         ))
+        if model.running, model.deviceShowsDeck {
+            Picker("mac.menu.deck", selection: $model.deckArrangement) {
+                ForEach(Deck.Arrangement.allCases, id: \.self) { choice in
+                    Text(L10n.tr("mac.menu.deck.\(choice.rawValue)")).tag(choice)
+                }
+            }
+        }
 
         let unpaired = wireless.pairablePads.filter { pad in !model.pairedPads.contains { $0.id == pad.id } }
         if !unpaired.isEmpty {
@@ -183,6 +192,25 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     @Published private(set) var deviceBiometry = UserDefaults.standard.string(forKey: "WiredPad.deviceBiometry")
     /// Whether the connected device, or the last one, can show HDR.
     @Published private(set) var deviceSupportsHDR = UserDefaults.standard.bool(forKey: "WiredPad.deviceHDR")
+    /// Whether the connected device's app can show a keyboard and trackpad.
+    @Published private(set) var deviceShowsDeck = false
+    /// The keyboard and trackpad to show on the device.
+    @Published var deckArrangement = UserDefaults.standard.string(forKey: "WiredPad.deck")
+        .flatMap(Deck.Arrangement.init) ?? .hidden {
+        didSet {
+            guard deckArrangement != oldValue else { return }
+            UserDefaults.standard.set(deckArrangement.rawValue, forKey: "WiredPad.deck")
+            sendDeck()
+        }
+    }
+    private var keyboardLayout: KeyboardLayout?
+
+    private func sendDeck() {
+        guard let keyboardLayout,
+              let data = try? JSONEncoder().encode(Deck(arrangement: deckArrangement, keyboard: keyboardLayout))
+        else { return }
+        session?.send(.deck, data)
+    }
 
     var biometrySymbol: String {
         switch deviceBiometry {
@@ -257,12 +285,17 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     /// The link in use, followed by the links standing by.
     var routeDescription: String {
         func name(_ rank: Int) -> String {
-            NetworkPath(rank: rank).map { L10n.tr("mac.path.\(String(describing: $0))") } ?? L10n.tr("mac.route.usb")
+            path(rank).map { L10n.tr("mac.path.\(String(describing: $0))") } ?? L10n.tr("mac.route.usb")
         }
         guard let primary = route.primaryRank else { return L10n.tr("mac.route.none") }
         let standby = route.ranks.filter { $0 != primary }.map(name)
         if standby.isEmpty { return name(primary) }
         return L10n.tr("mac.route.standby", name(primary), standby.joined(separator: L10n.tr("mac.route.separator")))
+    }
+    /// The network path to show for a link's rank; none for USB. A call from within the Mac's own
+    /// network, as when that network blocks Bonjour, is Wi-Fi like any other.
+    func path(_ rank: Int) -> NetworkPath? {
+        NetworkPath(rank: rank).map { $0 == .remote && callIsLocal ? .wifiLAN : $0 }
     }
     /// The path the Wi-Fi attempt in progress asked for.
     private var wifiTarget: NetworkPath?
@@ -285,6 +318,24 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     private var peerToPeerRequestedAt = 0.0
     private var primaryChangedAt = 0.0
     private var cableInterfaces: [NWInterface] = []
+    /// Takes the iPad's calls while it is on another network.
+    private lazy var callReceiver = CallReceiver(queue: linkQueue)
+    /// For trying calls at home: `defaults write <bundle id> WiredPad.callsOnly vpn` leaves out
+    /// every other path, and `lan` takes only calls to the Mac's address on its own network.
+    private var callsOnly: String? { UserDefaults.standard.string(forKey: "WiredPad.callsOnly") }
+    /// The search for the iPad is on hold for a call that came in.
+    private var answeringCall = false
+    /// Links whose handshake has not ended.
+    private var opening: [ObjectIdentifier: WireLink] = [:]
+    /// Calls still to be answered by the iPad.
+    private var calls = 0
+    /// Neither end of the call in use goes through a VPN.
+    private var callIsLocal = false
+    /// Where the iPad was last told that it can call.
+    private var sentReach: MacReach?
+    private var nextReachCheck = 0.0
+    /// Ranks of the links that found the iPad nearby, without USB and without its calls.
+    private var nearbyRanks: [Int] { route.ranks.filter { $0 > 0 && $0 != NetworkPath.remote.rank } }
     private var linklessSince: TimeInterval?
     private var usbPausedUntil = 0.0
     /// Whether to send HDR to an iPad whose screen can show it.
@@ -311,14 +362,45 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     private var wantedSize: DisplaySize?
     private var resizing = false
     private var displayModeName = "native"
+    private var displayMemory: DisplayMemory?
+    private var displayObserver: NSObjectProtocol?
     private var wakeObservers: [NSObjectProtocol] = []
     private let captureQueue = DispatchQueue(label: "WiredPad.capture")
-    private var lastRateCheck: TimeInterval = 0
     /// The rank of the link in use, for the rate control. Capture queue only.
     private var ratePrimaryRank: Int?
-    private var quickestRoundTrips: [(time: TimeInterval, ms: Double)] = []
+    /// The rate control for other paths. Capture queue only.
+    private var nearbyRate = NearbyRate()
+    /// The bit rate last written to the log, away from calls. Capture queue only.
+    private var loggedNearbyRate = 0
+    /// Capture queue only.
+    private var decodableRate = DecodableRate()
+    /// Whether the last link in use was a call. Capture queue only.
+    private var lastPathWasCall = false
+    /// The rate control for calls. Capture queue only.
+    private var remoteRate = RemoteRate()
+    private var loggedRemoteRate = RemoteRate.start
     private var lastFrame = 0.0
+    /// The last picture captured, until the iPad has it in full. Capture queue only.
+    private var latest: (sample: CMSampleBuffer, time: TimeInterval)?
+    private var latestIsHeld = false
+    private var refinements = 0
+    private var refineTimer: DispatchSourceTimer?
+    /// `defaults write <bundle id> WiredPad.logCalls -bool true` logs a call once a second.
+    private let logsCalls = UserDefaults.standard.bool(forKey: "WiredPad.logCalls")
+    private var callLogAt: TimeInterval = 0
+    private var callSkips = 0
+    private var callDrops = 0
+    private var callFrames = 0
+    private var callChange = 0.0
+    /// Frames left out since the last look at the bit rate, because too much waited.
+    private var leftOut = 0
+    /// All frames since then.
+    private var offered = 0
+    private var callReport = ""
     private var encoder: HardwareVideoEncoder?
+    /// Ready for the other sizes of the video on a call, since making one takes a few frames'
+    /// time. Capture queue only.
+    private var spareEncoders: [HardwareVideoEncoder] = []
     private let sendLock = NSLock()
     private var sendSession: WireSession?
     private var videoTimer: DispatchSourceTimer?
@@ -334,6 +416,13 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     /// devices in the order the iPad sent them even when one packet's sends are still running.
     private var hidSending: Task<Void, Never>?
     private var volumeDevice: CoreVolumeDevice?
+    /// The keyboard and trackpad on the iPad's screen.
+    private var remoteInput: RemoteInput?
+    private var devicePlaysSound = false
+    private var devicePlaysSoundFrames = false
+    /// For `sendSound` only, which the speaker calls on its own queue.
+    private let soundCompressor = SoundCompressor()
+    private var speaker: RemoteSpeaker?
     private var brightnessDevice: CoreBrightnessDevice?
     private var batterySource: BatteryPowerSource?
     /// Accessories paired with the iPad, such as Apple Pencil, by the iPad's identifier for them.
@@ -448,6 +537,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     }
 
     func startAutomatically(connect: Bool = true) {
+        RemoteSpeaker.removeLeftovers()
         try? FileManager.default.createDirectory(at: DeviceSigner.directory, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
         sshAgent.start()
@@ -517,10 +607,12 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         wireless.start()
         networkHints.onHint = { [weak self] state in self?.networkHint(state) }
         networkHints.start()
+        callReceiver.onCall = { [weak self] link in self?.called(link) }
         refreshPairedPads()
         if !retrying { status = L10n.tr("mac.status.searching", deviceNoun) }
+        let callsOnly = callsOnly != nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let fd = WiredPadConnectUSB(Wire.port)
+            let fd = callsOnly ? -1 : WiredPadConnectUSB(Wire.port)
             DispatchQueue.main.async {
                 guard let self else { if fd >= 0 { close(fd) }; return }
                 guard self.connectionGeneration == generation, !self.manuallyStopped else {
@@ -529,9 +621,11 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                 }
                 if fd >= 0 {
                     self.open(USBLink(fd: fd), generation: generation)
-                } else if let pad = self.reachablePairedPad(), let link = self.wifiLink(to: pad, path: nil) {
+                } else if !callsOnly, let pad = self.reachablePairedPad(), let link = self.wifiLink(to: pad, path: nil) {
                     self.wifiAttempts[ObjectIdentifier(link)] = .some(nil)
                     self.open(link, generation: generation)
+                } else if self.calls > 0 {
+                    self.answeringCall = true
                 } else {
                     self.connecting = false
                     self.retrying = true
@@ -551,11 +645,16 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         let received = session.map { current in sessionQueue.sync { current.receivedSequence } } ?? 0
         let hello = LinkHello(sessionID: sessionID, macID: PairingStore.deviceID,
                               macName: Host.current().localizedName ?? "Mac",
-                              kind: link.kind, received: received, resume: session != nil)
+                              kind: link.kind, received: received, resume: session != nil,
+                              letsVideoGrow: true)
         if session == nil { status = L10n.tr("mac.status.negotiating", deviceNoun) }
-        LinkHandshake.client(link, hello: hello) { [weak self] welcome in
+        let isCall = (link as? NetworkLink)?.isCall == true
+        opening[ObjectIdentifier(link)] = link
+        LinkHandshake.client(link, hello: hello, started: isCall, timeout: isCall ? 8 : 4) { [weak self] welcome in
             DispatchQueue.main.async {
                 guard let self else { link.close(); return }
+                self.opening[ObjectIdentifier(link)] = nil
+                if isCall { return self.answered(link, welcome: welcome, generation: generation) }
                 if link.kind == .usb {
                     self.usbAttempting = false
                 } else {
@@ -565,8 +664,13 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                     linkLog.info("\(link.kind.rawValue, privacy: .public) handshake failed")
                     link.close()
                     if self.session == nil, self.connectionGeneration == generation, !self.manuallyStopped {
-                        self.status = L10n.tr("mac.error.handshake", self.deviceNoun)
-                        self.disconnect()
+                        if self.calls > 0 {
+                            // Bonjour can still list an iPad that has left, and it calls meanwhile.
+                            self.answeringCall = true
+                        } else {
+                            self.status = L10n.tr("mac.error.handshake", self.deviceNoun)
+                            self.disconnect()
+                        }
                     }
                     if link.kind == .wifi {
                         let now = ProcessInfo.processInfo.systemUptime
@@ -587,9 +691,65 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         }
     }
 
+    /// An iPad on another network called, and has proven its pairing key.
+    /// Ends the attempts that belong to a session given up. One that still got through would make
+    /// the iPad drop the session that took its place.
+    private func closeOpening() {
+        let links = opening.values
+        opening = [:]
+        for link in links { link.close() }
+    }
+
+    private func called(_ link: NetworkLink) {
+        guard !manuallyStopped, callsOnly.map({ ($0 == "lan") == (link.interfaceClass != .other) }) ?? true else { link.close(); return }
+        if session == nil, !connecting {
+            // The search starts over every other second, which would cut the call off.
+            closeOpening()
+            connecting = true
+            answeringCall = true
+            connectionGeneration += 1
+            pendingSessionID = UUID()
+            calls = 0
+        }
+        calls += 1
+        open(link, generation: connectionGeneration)
+    }
+
+    /// The iPad calls every address it knows at once and goes on with one of them, so a call
+    /// that ends here says nothing about the others.
+    private func answered(_ link: WireLink, welcome: LinkWelcome?, generation: Int) {
+        guard connectionGeneration == generation, !manuallyStopped else { link.close(); return }
+        calls -= 1
+        if let welcome, pairing.key(for: welcome.iPadID) != nil {
+            accept(link, welcome: welcome, generation: generation)
+        } else {
+            link.close()
+        }
+        if session != nil {
+            answeringCall = false
+        } else if answeringCall, calls == 0 {
+            disconnect()
+        }
+    }
+
+    /// Tells the iPad where to call this Mac once it is on another network.
+    private func sendReach(at now: TimeInterval) {
+        guard now >= nextReachCheck else { return }
+        nextReachCheck = now + 5
+        guard let reach = callReceiver.reach, reach != sentReach,
+              let data = try? JSONEncoder().encode(reach) else { return }
+        sentReach = reach
+        session?.send(.reach, data)
+    }
+
     private func accept(_ link: WireLink, welcome: LinkWelcome, generation: Int) {
         var path: NetworkPath?
-        if let network = link as? NetworkLink {
+        if let network = link as? NetworkLink, network.isCall {
+            let local: [InterfaceClass] = [.wired, .wifi]
+            callIsLocal = local.contains(network.interfaceClass) && welcome.interface.map(local.contains) == true
+            path = .remote
+            linkLog.info("the iPad called over \(network.isDatagram ? "UDP" : "TCP", privacy: .public) on \(network.interface?.name ?? "?", privacy: .public)")
+        } else if let network = link as? NetworkLink {
             let local = network.interfaceClass
             // The USB cable carries a network of its own, which goes away with the cable.
             // Leave it out; USB is used directly.
@@ -598,6 +758,12 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                 linkLog.info("skipping the USB cable's network on \(interface.name, privacy: .public)")
                 cableInterfaces.append(interface)
                 link.close()
+                if session == nil {
+                    // It was the only attempt. Search again without that network.
+                    let cables = cableInterfaces
+                    disconnect()
+                    cableInterfaces = cables
+                }
                 return
             }
             let found = NetworkPath(mac: local, iPad: welcome.interface)
@@ -605,7 +771,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             // Asked for one path but got another: the one asked for is not there right now.
             if let target = wifiTarget, target != found { pathRetry[target] = now + 30 }
             // One Wi-Fi link at a time, except a second one on another path while trying it out.
-            let networkRanks = route.ranks.filter { $0 > 0 }
+            let networkRanks = nearbyRanks
             // When the iPad joins its network it drops AWDL, which often comes back before
             // Wi-Fi LAN does; Wi-Fi LAN arriving then is tried at once rather than turned away.
             let joining = found == .wifiLAN && trial == nil && justJoinedNetwork(at: now)
@@ -637,7 +803,11 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                 disconnect()
                 return
             }
-            sessionQueue.async { session.attach(link, peerReceived: welcome.received, rank: rank) }
+            sessionQueue.async {
+                // The iPad calls again only after the call before has ended for it.
+                if path == .remote { session.drop(rank: rank) }
+                session.attach(link, peerReceived: welcome.received, rank: rank)
+            }
         } else {
             guard !welcome.resumed, welcome.sessionID == pendingSessionID else { link.close(); return }
             let created = WireSession(id: welcome.sessionID, queue: sessionQueue)
@@ -659,6 +829,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             sendLock.lock(); sendSession = created; sendLock.unlock()
             sessionQueue.async { created.attach(link, peerReceived: welcome.received, rank: rank) }
             nextTrial = ProcessInfo.processInfo.systemUptime + 20
+            nextReachCheck = 0
             wireless.peerToPeer = false
             startLinkMonitor()
         }
@@ -675,16 +846,40 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             captureQueue.async { [weak self] in
                 // A new path has its own quickest round trip.
                 self?.ratePrimaryRank = rank
-                self?.quickestRoundTrips.removeAll()
+                self?.nearbyRate = NearbyRate()
+                self?.remoteRate = RemoteRate()
             }
             // Wi-Fi carries far less than a cable. Start it at a rate it can take, rather than
             // let the queue grow until the rate control catches up.
-            if !wirelessBefore, let rank = status.primaryRank, rank > NetworkPath.wiredLAN.rank {
+            captureQueue.async { [weak self] in
+                // Any other path has room for the full size.
+                if rank != nil, rank != NetworkPath.remote.rank, let self, let encoder = self.encoder {
+                    if encoder.scale != 1, let full = self.spareEncoders.first(where: { $0.scale == 1 }) {
+                        full.takeOver(from: encoder)
+                        self.encoder = full
+                        self.latestIsHeld = true
+                    }
+                    self.spareEncoders = []
+                }
+                self?.encoder?.keyFrameSeconds = rank == NetworkPath.remote.rank ? RemoteRate.keyFrameSeconds : 2
+            }
+            if rank == NetworkPath.remote.rank {
                 captureQueue.async { [weak self] in
                     guard let encoder = self?.encoder else { return }
-                    encoder.setBitRate(min(encoder.bitRate, 12_000_000))
+                    encoder.setBitRate(min(encoder.bitRate, RemoteRate.start), floor: RemoteRate.floor)
+                }
+            } else if let rank, rank > NetworkPath.wiredLAN.rank {
+                captureQueue.async { [weak self] in
+                    guard let self, let encoder = self.encoder else { return }
+                    // What a call came down to says nothing about the Wi-Fi at home.
+                    if self.lastPathWasCall {
+                        encoder.setBitRate(NearbyRate.start)
+                    } else if !wirelessBefore {
+                        encoder.setBitRate(min(encoder.bitRate, NearbyRate.start))
+                    }
                 }
             }
+            if let rank { captureQueue.async { [weak self] in self?.lastPathWasCall = rank == NetworkPath.remote.rank } }
         }
         route = status
         stats.links = details
@@ -692,6 +887,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             linklessSince = nil
         } else if linklessSince == nil {
             linklessSince = ProcessInfo.processInfo.systemUptime
+            remoteInput?.releaseAll()
             self.status = L10n.tr("mac.status.reconnecting")
         }
     }
@@ -710,6 +906,19 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
 
     private func checkLinks() {
         guard let session, let iPadID = sessionIPadID else { return }
+        // Give a lost path time to come back, for example while the iPad joins a network, so
+        // the session resumes instead of starting over.
+        if let linklessSince, ProcessInfo.processInfo.systemUptime - linklessSince > 30 {
+            reconnectWanted = true
+            return disconnect()
+        }
+        if callsOnly != nil {
+            sendReach(at: ProcessInfo.processInfo.systemUptime)
+            for rank in route.ranks where rank != NetworkPath.remote.rank && sentReach != nil {
+                sessionQueue.async { session.drop(rank: rank) }
+            }
+            return
+        }
         let generation = connectionGeneration
         if !route.usb, !usbAttempting, ProcessInfo.processInfo.systemUptime >= usbPausedUntil {
             usbAttempting = true
@@ -726,13 +935,20 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             }
         }
         let now = ProcessInfo.processInfo.systemUptime
+        sendReach(at: now)
+        let remote = NetworkPath.remote
+        let onCall = route.ranks.contains(remote.rank)
+        if onCall, route.primaryRank != remote.rank, now - primaryChangedAt >= 5 {
+            // The iPad is back, and calls again should it leave.
+            sessionQueue.async { session.drop(rank: remote.rank) }
+        }
         sessionQueue.async { [weak self] in
             let delays = session.worstDelays()
             DispatchQueue.main.async { self?.record(delays, at: now) }
         }
         // One Wi-Fi link at a time, on the steadiest path known. While USB carries the session,
         // another path is tried for a few seconds now and then, and the steadier one is kept.
-        let networkRanks = route.ranks.filter { $0 > 0 }
+        let networkRanks = nearbyRanks
         let onUSB = route.primaryRank == 0
         var attempt: NetworkPath?
         /// With no Wi-Fi link at all, every path is tried at once and the first one up is used.
@@ -759,6 +975,12 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         } else if networkRanks.isEmpty {
             let pending = Set(wifiAttempts.values.compactMap { $0 })
             parallel = Self.macPaths.filter { isAvailable($0, at: now) && !pending.contains($0) }
+            if onCall {
+                // Look for the iPad nearby only once it shows up there. AWDL would slow the
+                // network that carries the call.
+                let near = networkHints.isNear(iPadID), found = near || wireless.sessionPads[iPadID] != nil
+                parallel.removeAll { $0 == .peerToPeer ? !near : !found }
+            }
         } else if networkRanks.count > 1 {
             // Two came up at once: keep the steadier one, or the preferred one before any are
             // measured.
@@ -825,12 +1047,6 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         } else if let attempt, !wifiAttempting, now >= nextWiFiAttempt, connect(attempt) {
         } else if attempt != nil, trial?.started == nil {
             trial = nil
-        }
-        // Give a lost path time to come back, for example while the iPad joins a network, so
-        // the session resumes instead of starting over.
-        if let linklessSince, ProcessInfo.processInfo.systemUptime - linklessSince > 30 {
-            reconnectWanted = true
-            disconnect()
         }
     }
 
@@ -933,7 +1149,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         guard let current = trial, let started = current.started else { return }
         trial = nil
         nextTrial = now + 600
-        let others = route.ranks.filter { $0 > 0 && $0 != current.path.rank }
+        let others = nearbyRanks.filter { $0 != current.path.rank }
         guard let otherRank = others.first, let other = NetworkPath(rank: otherRank) else { return }
         let measured = score(rank: current.path.rank, since: started + 2)
         // No path is preferred; the steadier one wins. A network path measured while AWDL is
@@ -979,7 +1195,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     private func wifiLink(to pad: WirelessDirectory.NearbyPad, path: NetworkPath?,
                           endpoint: NWEndpoint? = nil) -> NetworkLink? {
         guard let key = pairing.key(for: pad.id) else { return nil }
-        let parameters = SecureTransport.clientParameters(macID: PairingStore.deviceID, key: key)
+        let parameters = SecureTransport.clientParameters(identity: PairingStore.deviceID, key: key)
         parameters.prohibitedInterfaces = cableInterfaces
         switch path {
         case .wiredLAN:
@@ -993,7 +1209,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         case .wifiLAN:
             parameters.includePeerToPeer = false
             parameters.requiredInterfaceType = .wifi
-        case .wifiAware, nil:
+        case .wifiAware, .remote, nil:
             break
         }
         let link = NetworkLink(kind: .wifi, connection: NWConnection(to: endpoint ?? pad.endpoint, using: parameters),
@@ -1004,6 +1220,10 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
 
     private func refreshPairedPads() {
         pairedPads = pairing.peers
+        guard !manuallyStopped, reconnectWanted || connecting || session != nil else { return }
+        callReceiver.start(keys: Dictionary(uniqueKeysWithValues: pairedPads.compactMap { pad in
+            pairing.key(for: pad.id).map { (pad.id, $0) }
+        }))
     }
 
     func forget(_ pad: PairingStore.Peer) {
@@ -1074,13 +1294,16 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                                      hardwareDecoders: hello.hardwareDecoders,
                                      maximumFramesPerSecond: hello.maximumFramesPerSecond,
                                      pixelsPerInch: hello.pixelsPerInch, edrHeadroom: hello.edrHeadroom,
-                                     wideColor: hello.wideColor, deviceKind: hello.deviceKind)
+                                     wideColor: hello.wideColor, deviceKind: hello.deviceKind, folds: hello.folds)
             DispatchQueue.main.async {
                 guard self.connectionGeneration == generation, !self.manuallyStopped, !self.running else { return }
                 if let kind = hello.deviceKind, ["iPad", "iPhone"].contains(kind), kind != self.deviceNoun {
                     self.deviceNoun = kind
                     UserDefaults.standard.set(kind, forKey: "WiredPad.deviceKind")
                 }
+                self.deviceShowsDeck = hello.showsDeck == true
+                self.devicePlaysSound = hello.playsSound == true
+                self.devicePlaysSoundFrames = hello.playsSoundFrames == true
                 self.deviceBiometry = hello.biometry
                 UserDefaults.standard.set(hello.biometry, forKey: "WiredPad.deviceBiometry")
                 self.deviceSupportsHDR = (hello.edrHeadroom ?? 1) > 1 && hello.wideColor == true
@@ -1090,7 +1313,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             }
         case WireType.displaySize.rawValue:
             guard let size = try? JSONDecoder().decode(DisplaySize.self, from: payload),
-                  (240...4096).contains(size.width), (240...4096).contains(size.height),
+                  (240...DisplaySize.limit).contains(size.width), (240...DisplaySize.limit).contains(size.height),
                   size.width.isMultiple(of: 2), size.height.isMultiple(of: 2),
                   (120...2048).contains(size.logicalWidth), (120...2048).contains(size.logicalHeight),
                   size.logicalWidth <= size.width, size.logicalHeight <= size.height else { return }
@@ -1111,6 +1334,18 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             }
         case WireType.penDoubleTap.rawValue:
             DispatchQueue.main.async { self.applyPenDoubleTap() }
+        case WireType.heldKeys.rawValue:
+            if let keys = try? JSONDecoder().decode(HeldKeys.self, from: payload) {
+                DispatchQueue.main.async { self.remoteInput?.apply(keys) }
+            }
+        case WireType.trackpad.rawValue:
+            if let event = try? JSONDecoder().decode(TrackpadEvent.self, from: payload) {
+                DispatchQueue.main.async { self.remoteInput?.apply(event) }
+            }
+        case WireType.soundVolume.rawValue:
+            guard let volume = try? JSONDecoder().decode(SoundVolume.self, from: payload),
+                  (0...1).contains(volume.level) else { return }
+            DispatchQueue.main.async { self.speaker?.setVolume(volume.level) }
         case WireType.volumeStep.rawValue:
             guard let step = try? JSONDecoder().decode(VolumeStep.self, from: payload),
                   step.direction == 1 || step.direction == -1 else { return }
@@ -1119,6 +1354,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                     self.volumeError = L10n.tr("mac.error.volumedevice")
                     return
                 }
+                linkLog.info("volume key \(step.direction) from the iPad")
                 Task {
                     do {
                         try await volumeDevice.send(step.direction)
@@ -1168,6 +1404,9 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         case WireType.telemetry.rawValue:
             guard let report = try? JSONDecoder().decode(VideoTelemetry.self, from: payload) else { return }
             updateForIPad(report)
+            if let sound = report.sound {
+                linkLog.info("sound waits \(sound.waitingMS, format: .fixed(precision: 0)) ms, output \(sound.outputMS, format: .fixed(precision: 0)) ms, \(sound.gaps) gaps")
+            }
             DispatchQueue.main.async { self.stats.ipadReport = report }
         case WireType.deviceKeys.rawValue:
             if let keys = try? JSONDecoder().decode(DeviceKeys.self, from: payload) { signer.receive(keys) }
@@ -1188,18 +1427,25 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     }
 
     @MainActor private func beginDisplay(hello: DisplayHello, generation: Int) async {
-        guard connectionGeneration == generation, !manuallyStopped else { return }
-        let width = hello.width
-        let height = hello.height
+        guard connectionGeneration == generation, !manuallyStopped, let iPadID = sessionIPadID else { return }
+        let memory = DisplayMemory(deviceID: iPadID, display: displayID)
+        displayMemory = memory
+        let full = DisplaySize(width: hello.width, height: hello.height,
+                               logicalWidth: hello.logicalWidth, logicalHeight: hello.logicalHeight)
+        let start = memory.startingSize.flatMap { hello.fits($0) ? $0 : nil } ?? full
+        let width = start.width
+        let height = start.height
         // iOS reports some EDR headroom on SDR screens too; HDR iPads and iPhones are also
         // the ones with Display P3, which macOS needs before it plays HDR video at all.
         let wantsHDR = hdrEnabled && (hello.edrHeadroom ?? 1) > 1 && hello.wideColor == true
             && hello.hardwareDecoders.contains("hevc")
         linkLog.info("\(hello.deviceKind ?? "?", privacy: .public) headroom \(hello.edrHeadroom ?? 0) wide \(hello.wideColor ?? false) hdr \(wantsHDR)")
-        let id = WiredPadCreateDisplay(UInt32(width), UInt32(height),
-                                       UInt32(hello.logicalWidth), UInt32(hello.logicalHeight),
+        // An iPhone that folds may be opened to its larger screen later.
+        let room = hello.mayGrow ? DisplaySize.limit : hello.width
+        let id = WiredPadCreateDisplay(UInt32(width), UInt32(height), UInt32(hello.width), UInt32(hello.height),
+                                       UInt32(room), UInt32(start.logicalWidth), UInt32(start.logicalHeight),
                                        UInt32(hello.maximumFramesPerSecond), UInt32(hello.pixelsPerInch),
-                                       wantsHDR, hello.wideColor ?? false)
+                                       DisplayMemory.serial(for: iPadID), wantsHDR, hello.wideColor ?? false)
         guard id != 0 else {
             status = L10n.tr(String(cString: WiredPadDisplayError()))
             disconnect()
@@ -1208,11 +1454,10 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         displayID = id
         do {
             // A display kept from an earlier session may still have another size.
-            _ = WiredPadResizeDisplay(UInt32(width), UInt32(height), UInt32(hello.logicalWidth),
-                                      UInt32(hello.logicalHeight), UInt32(hello.maximumFramesPerSecond))
-            guard let displayMode = try selectMode(display: id, width: width, height: height,
-                                                   logicalWidth: hello.logicalWidth,
-                                                   logicalHeight: hello.logicalHeight) else {
+            _ = WiredPadResizeDisplay(UInt32(width), UInt32(height), UInt32(start.logicalWidth),
+                                      UInt32(start.logicalHeight), UInt32(hello.maximumFramesPerSecond))
+            guard let displayMode = try selectMode(display: id, size: start) else {
+                memory.failed()
                 status = L10n.tr("mac.error.mode", deviceNoun)
                 disconnect()
                 return
@@ -1266,7 +1511,25 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             if let volumeDevice {
                 await volumeDevice.activate()
             }
+            let input = RemoteInput()
+            input.onLayout = { [weak self] layout in
+                self?.keyboardLayout = layout
+                self?.sendDeck()
+            }
+            input.onError = { [weak self] in self?.hidError = $0.localizedDescription }
+            remoteInput = input
+            await input.activate()
             guard connectionGeneration == generation, !manuallyStopped else { return }
+            if devicePlaysSound, let id = sessionIPadID {
+                let name = sessionIPadName.flatMap { $0.isEmpty ? nil : $0 } ?? deviceNoun
+                speaker = RemoteSpeaker(iPadID: id, name: name, onSound: { [weak self] in
+                    self?.sendSound($0)
+                }, onSelected: { [weak self] in
+                    self?.enqueue(.soundOutput, Data([$0 ? 1 : 0]))
+                }, onVolume: { [weak self] in
+                    if let data = try? JSONEncoder().encode($0) { self?.enqueue(.soundVolume, data) }
+                })
+            }
             let filter = SCContentFilter(display: display, excludingWindows: [])
             var selectedEncoder: HardwareVideoEncoder?
             let candidateRates = Array(Set([hello.maximumFramesPerSecond, 60, 30]
@@ -1279,7 +1542,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                     if let candidate = try? HardwareVideoEncoder(codec: codec, hdr: hdr, width: width, height: height,
                                                                  frameRate: rate,
                                                                  onPacket: { [weak self] type, payload in
-                        self?.enqueueVideo(type, payload)
+                        self?.enqueue(type, payload)
                     }) {
                         selectedEncoder = candidate
                         break
@@ -1292,11 +1555,14 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                 disconnect()
                 return
             }
-            encoder = selectedEncoder
+            captureQueue.sync { encoder = selectedEncoder }
             linkLog.info("video \(selectedEncoder.codec, privacy: .public) hdr=\(selectedEncoder.hdr) at \(selectedEncoder.frameRate) fps")
             // Over Wi-Fi, start at a rate it can take; the rate control raises it from there.
-            if let rank = route.primaryRank, rank > NetworkPath.wiredLAN.rank {
-                selectedEncoder.setBitRate(min(selectedEncoder.bitRate, 12_000_000))
+            if route.primaryRank == NetworkPath.remote.rank {
+                selectedEncoder.setBitRate(RemoteRate.start, floor: RemoteRate.floor)
+                selectedEncoder.keyFrameSeconds = RemoteRate.keyFrameSeconds
+            } else if let rank = route.primaryRank, rank > NetworkPath.wiredLAN.rank {
+                selectedEncoder.setBitRate(min(selectedEncoder.bitRate, NearbyRate.start))
             }
             displayMaximumFPS = selectedEncoder.frameRate
             targetFPS = selectedEncoder.frameRate
@@ -1305,7 +1571,8 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             config.width = width
             config.height = height
             config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(selectedEncoder.frameRate))
-            config.queueDepth = 3
+            // One more than usual, since the last picture is kept until the iPad has it.
+            config.queueDepth = 4
             config.showsCursor = true
             if selectedEncoder.hdr {
                 config.captureDynamicRange = .hdrLocalDisplay
@@ -1327,17 +1594,25 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             reconnectWanted = false
             running = true
             displayHello = hello
-            displaySize = DisplaySize(width: width, height: height, logicalWidth: hello.logicalWidth,
-                                      logicalHeight: hello.logicalHeight)
+            displaySize = start
             displayModeName = displayMode
+            watchDisplay()
             sendDiagnosticsControl()
             let timer = DispatchSource.makeTimerSource(queue: captureQueue)
             timer.schedule(deadline: .now() + 1, repeating: 1)
             timer.setEventHandler { [weak self] in self?.sendVideoTelemetry() }
             timer.resume()
             videoTimer = timer
+            let refine = DispatchSource.makeTimerSource(queue: captureQueue)
+            refine.setEventHandler { [weak self] in self?.refine() }
+            refine.schedule(deadline: .distantFuture)
+            refine.resume()
+            captureQueue.async { [weak self] in self?.refineTimer = refine }
             showDisplayStatus()
-            // The iPad may already have asked for another size, such as a portrait one.
+            // The iPad asks for its full screen first, and for less once it shows the keyboard.
+            // Give it time to come to the size the display already has.
+            if start != full, wantedSize != start { try? await Task.sleep(nanoseconds: 700_000_000) }
+            // The iPad may have asked for another size, such as a portrait one.
             await applyWantedSize()
         } catch {
             guard connectionGeneration == generation, !manuallyStopped else { return }
@@ -1347,7 +1622,8 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     }
 
     private func showDisplayStatus() {
-        guard let hello = displayHello, let size = displaySize, let encoder else { return }
+        guard let hello = displayHello, let size = displaySize,
+              let encoder = captureQueue.sync(execute: { encoder }) else { return }
         displaySummary = L10n.tr("mac.menu.summary", size.width, size.height, hello.maximumFramesPerSecond,
                                  encoder.codec.uppercased() + (encoder.hdr ? " HDR" : ""))
         status = touchDevice != nil
@@ -1355,6 +1631,18 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                       size.logicalHeight, hello.pixelsPerInch, hello.maximumFramesPerSecond,
                       displayModeName, encoder.codec.uppercased(), encoder.frameRate)
             : L10n.tr("mac.error.touchdevice")
+    }
+
+    /// Sets the resolution last chosen at this size, or else twice the pixels for each point.
+    private func selectMode(display: CGDirectDisplayID, size: DisplaySize) throws -> String? {
+        for mode in displayMemory?.modes(at: size) ?? [size] {
+            if let name = try selectMode(display: display, width: mode.width, height: mode.height,
+                                         logicalWidth: mode.logicalWidth, logicalHeight: mode.logicalHeight) {
+                displayMemory?.applied(size, to: display)
+                return name
+            }
+        }
+        return nil
     }
 
     /// Picks the display mode with the given pixels, HiDPI if there is one. Returns which
@@ -1379,12 +1667,13 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     /// display a mode of that size.
     @MainActor private func applyWantedSize() async {
         guard running, !resizing, let hello = displayHello, let current = displaySize,
-              let wanted = wantedSize, wanted != current, let previousEncoder = encoder,
+              let wanted = wantedSize, wanted != current,
+              let previousEncoder = captureQueue.sync(execute: { encoder }),
               let stream, let config = captureConfig else { return }
         resizing = true
         defer { resizing = false }
         let generation = connectionGeneration
-        guard max(wanted.width, wanted.height) <= hello.width, min(wanted.width, wanted.height) <= hello.height else {
+        guard hello.fits(wanted) else {
             linkLog.error("display size \(wanted.width)x\(wanted.height) is larger than the iPad screen")
             wantedSize = current
             return
@@ -1392,8 +1681,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         do {
             guard WiredPadResizeDisplay(UInt32(wanted.width), UInt32(wanted.height), UInt32(wanted.logicalWidth),
                                         UInt32(wanted.logicalHeight), UInt32(hello.maximumFramesPerSecond)),
-                  let mode = try selectMode(display: displayID, width: wanted.width, height: wanted.height,
-                                            logicalWidth: wanted.logicalWidth, logicalHeight: wanted.logicalHeight)
+                  let mode = try selectMode(display: displayID, size: wanted)
             else {
                 linkLog.error("could not set display mode \(wanted.width)x\(wanted.height)")
                 wantedSize = current
@@ -1404,9 +1692,10 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                                                    width: wanted.width,
                                                    height: wanted.height, frameRate: previousEncoder.frameRate,
                                                    onPacket: { [weak self] type, payload in
-                self?.enqueueVideo(type, payload)
+                self?.enqueue(type, payload)
             })
-            encoder.setBitRate(previousEncoder.bitRate)
+            encoder.setBitRate(previousEncoder.bitRate, floor: RemoteRate.floor)
+            encoder.keyFrameSeconds = previousEncoder.keyFrameSeconds
             // The display's size changed, so capture it afresh at the new size.
             var captured: SCDisplay?
             for _ in 0..<10 {
@@ -1454,6 +1743,19 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     /// ScreenCaptureKit ends the stream on its own when the displays turn off, as they do
     /// while the Mac is locked, and does not start it again. The links stay up meanwhile, so
     /// capture starts again once the displays are back.
+    /// Notes what the person changes in System Settings.
+    private func watchDisplay() {
+        guard displayObserver == nil else { return }
+        displayObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.running, !self.resizing, let size = self.displaySize else { return }
+                self.displayMemory?.changed(self.displayID, at: size)
+            }
+        }
+    }
+
     private func watchForWake() {
         guard wakeObservers.isEmpty else { return }
         let restart: (Notification) -> Void = { [weak self] _ in
@@ -1507,6 +1809,9 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     }
 
     private func disconnect() {
+        // What is still under way for this connection must not go on in the next one.
+        connectionGeneration += 1
+        closeOpening()
         if let session {
             sessionQueue.async { session.invalidate() }
         }
@@ -1522,6 +1827,9 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         linklessSince = nil
         usbAttempting = false
         wifiAttempts = [:]
+        answeringCall = false
+        calls = 0
+        sentReach = nil
         route = WireSession.LinkStatus()
         pathRetry = [:]
         iPadOffNetwork = false
@@ -1542,15 +1850,27 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         displayHello = nil
         displaySize = nil
         wantedSize = nil
-        encoder = nil
+        captureQueue.sync {
+            encoder = nil
+            spareEncoders = []
+        }
         videoTimer?.cancel()
         videoTimer = nil
+        captureQueue.async { [weak self] in
+            self?.refineTimer?.cancel()
+            self?.refineTimer = nil
+            self?.latest = nil
+        }
         connecting = false
         running = false
         displaySummary = nil
         touchDevice = nil
         penDevice = nil
         volumeDevice = nil
+        remoteInput?.releaseAll()
+        remoteInput = nil
+        speaker?.stop()
+        speaker = nil
         brightnessDevice = nil
         scheduleReconnect()
     }
@@ -1568,12 +1888,17 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     func stop() {
         manuallyStopped = true
         reconnectWanted = false
+        callReceiver.stop()
         connectionGeneration += 1
         retrying = false
         disconnect()
         touchDevice = nil
         penDevice = nil
         volumeDevice = nil
+        remoteInput?.releaseAll()
+        remoteInput = nil
+        speaker?.stop()
+        speaker = nil
         brightnessDevice = nil
         lastIPadBrightness = nil
         brightnessDiagnostic = L10n.tr("mac.brightness.notrun")
@@ -1586,12 +1911,26 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, let encoder else { return }
-        let now = Date.timeIntervalSinceReferenceDate
+        let now = ProcessInfo.processInfo.systemUptime
+        // Capture reports a picture only when it changes, so one left out here is sent once
+        // nothing newer has come. It might be the last for a long time.
+        latest = CMSampleBufferGetImageBuffer(sampleBuffer) == nil ? latest : (sampleBuffer, now)
+        latestIsHeld = true
+        refinements = 0
+        refineTimer?.schedule(deadline: .now() + 0.05)
         if targetFPS < displayMaximumFPS,
            now - lastFrame < 1.0 / Double(targetFPS) - 0.002 { return }
-        let congested = queuedBytes > 2_000_000
-        guard !congested else { captureDrops += 1; return }
+        let onRemote = ratePrimaryRank == NetworkPath.remote.rank
+        // Before the check below, which holds back frames for as long as the rate is too high.
+        if onRemote {
+            adaptRemoteRate(now: now)
+            scaleVideo(encoder, changed: changedShare(of: sampleBuffer), at: now)
+        }
+        guard let encoder = self.encoder else { return }
+        offered += 1
+        guard !isCongested(encoder) else { captureDrops += 1; leftOut += 1; return }
         lastFrame = now
+        latestIsHeld = false
         if loggedFrameEncoder != ObjectIdentifier(encoder), let pixel = CMSampleBufferGetImageBuffer(sampleBuffer) {
             loggedFrameEncoder = ObjectIdentifier(encoder)
             let format = CVPixelBufferGetPixelFormatType(pixel)
@@ -1599,12 +1938,78 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             let transfer = CVBufferCopyAttachment(pixel, kCVImageBufferTransferFunctionKey, nil) as? String ?? "none"
             linkLog.info("captured frame \(code, privacy: .public) transfer \(transfer, privacy: .public)")
         }
-        adaptBitRate(now: now)
+        if !onRemote { adaptBitRate(now: now) }
         do {
             try encoder.encode(sampleBuffer)
         } catch {
             DispatchQueue.main.async { [weak self] in self?.status = error.localizedDescription }
         }
+    }
+
+    /// How much of the screen is new in a picture, from 0 to 1.
+    private func changedShare(of sample: CMSampleBuffer) -> Double {
+        guard let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+                            as? [[SCStreamFrameInfo: Any]])?.first,
+              let dirty = info[.dirtyRects] as? [Any], let pixel = CMSampleBufferGetImageBuffer(sample) else { return 0 }
+        let area = dirty.reduce(0.0) { sum, rect in
+            guard let rect = CGRect(dictionaryRepresentation: rect as! CFDictionary) else { return sum }
+            return sum + rect.width * rect.height
+        }
+        return min(1, area / Double(CVPixelBufferGetWidth(pixel) * CVPixelBufferGetHeight(pixel)))
+    }
+
+    /// Makes the video on a call smaller while much of it moves. Runs on the capture queue.
+    private func scaleVideo(_ encoder: HardwareVideoEncoder, changed: Double, at now: TimeInterval) {
+        if !spareEncoders.contains(where: encoder.isAlike) {
+            spareEncoders = RemoteRate.scales.filter { $0 != encoder.scale }.compactMap { try? encoder.scaled(to: $0) }
+        }
+        let scale = remoteRate.scale(from: encoder.scale, pixels: encoder.width * encoder.height,
+                                     rate: encoder.bitRate, changed: changed, at: now)
+        callChange = max(callChange, changed)
+        guard scale != encoder.scale, let index = spareEncoders.firstIndex(where: { $0.scale == scale }) else { return }
+        let next = spareEncoders[index]
+        next.takeOver(from: encoder)
+        spareEncoders[index] = encoder
+        self.encoder = next
+        latestIsHeld = true
+        refinements = 0
+        if logsCalls {
+            linkLog.info("video is now \(Int(scale * 100)) % of the display's size, \(Int(changed * 100)) % changed, at \(next.bitRate / 1000) kbps")
+        }
+    }
+
+    private func isCongested(_ encoder: HardwareVideoEncoder) -> Bool {
+        guard ratePrimaryRank == NetworkPath.remote.rank else {
+            return queuedBytes > max(2_000_000, Int(Double(encoder.bitRate) / 8 * 0.15))
+        }
+        sendLock.lock(); let current = sendSession; sendLock.unlock()
+        let path = current?.primaryPath
+        return remoteRate.isFull(at: encoder.bitRate, missing: path?.missing ?? queuedBytes, lateness: current?.lateness(at: encoder.bitRate))
+    }
+
+    /// Sends the last picture again if it was left out. On a call also a few times more: the
+    /// encoder makes a moving picture coarse to fit a low bit rate, and only gets it sharp with
+    /// the frames after it, which a still picture has none of. Runs on the capture queue.
+    private func refine() {
+        let onRemote = ratePrimaryRank == NetworkPath.remote.rank, now = ProcessInfo.processInfo.systemUptime
+        if onRemote, latest != nil {
+            adaptRemoteRate(now: now)
+            if let encoder { scaleVideo(encoder, changed: 0, at: now) }
+        }
+        guard let latest, let encoder else { self.latest = nil; return }
+        let size = encoder.lastFrameBytes
+        let isLeftOut = latestIsHeld || size == nil
+        guard isLeftOut || encoder.scale < 1 || (onRemote && refinements < 8 && size ?? 0 > 8_000) else {
+            self.latest = nil
+            return
+        }
+        refineTimer?.schedule(deadline: .now() + 0.05)
+        // A smaller picture is soon followed by a sharp one.
+        guard !isCongested(encoder), isLeftOut || refinements < (encoder.scale < 1 ? 2 : 8) else { return }
+        if !isLeftOut { refinements += 1 }
+        latestIsHeld = false
+        lastFrame = now
+        try? encoder.encode(latest.sample, after: max(0.001, now - latest.time - 0.01))
     }
 
     private func sendVideoTelemetry() {
@@ -1616,22 +2021,38 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                                 averageProcessingMS: report.averageProcessingMS,
                                 queuedBytes: report.queuedBytes, bitRate: report.bitRate)
         captureDrops = 0
-        if let data = try? JSONEncoder().encode(report) { enqueueVideo(.telemetry, data) }
+        if let data = try? JSONEncoder().encode(report) { enqueue(.telemetry, data) }
         DispatchQueue.main.async { [weak self] in self?.stats.macReport = report }
     }
 
     private func updateForIPad(_ report: VideoTelemetry) {
         captureQueue.async { [weak self] in
             guard let self, let encoder = self.encoder else { return }
+            self.callReport = "\(report.frames) shown, \(report.droppedFrames) not, \(Int(min(max(0, report.averageProcessingMS), 99_999))) ms, of \(self.targetFPS)"
+            if self.ratePrimaryRank != NetworkPath.remote.rank,
+               max(encoder.bitRate, self.loggedNearbyRate) * 2 > min(encoder.bitRate, self.loggedNearbyRate) * 3 {
+                self.loggedNearbyRate = encoder.bitRate
+                linkLog.info("video at \(encoder.bitRate / 1000) kbps, iPad \(self.callReport, privacy: .public)")
+            }
             let rates = Array(Set([30, 60, 90, 120, self.displayMaximumFPS]
                 .filter { $0 <= self.displayMaximumFPS })).sorted()
             let previousRate = self.targetFPS
-            if report.droppedFrames > 2 ||
-                report.averageProcessingMS > (1000.0 / Double(self.targetFPS)) * 0.75 {
+            // Without a cable frames arrive in bunches, and the iPad shows only the last of each.
+            let wireless = self.ratePrimaryRank.map { $0 > NetworkPath.wiredLAN.rank } ?? false
+            let missed = wireless ? 0 : report.droppedFrames
+            let isLate = missed > 2 || report.averageProcessingMS > (1000.0 / Double(self.targetFPS)) * 0.75
+            // Larger pictures take longer to decode. Rather give up some of that than frames.
+            if isLate, encoder.bitRate > VideoRate.untested {
+                self.healthySeconds = 0
+                let less = self.decodableRate.fellBehind(at: encoder.bitRate)
+                encoder.setBitRate(less)
+                linkLog.info("the iPad is late, \(report.averageProcessingMS) ms a picture, \(missed) missed: video at \(less / 1000) kbps")
+            } else if isLate {
                 self.healthySeconds = 0
                 self.targetFPS = rates.last(where: { $0 < self.targetFPS }) ?? self.targetFPS
             } else {
                 self.healthySeconds += 1
+                self.decodableRate.keptUp(enough: encoder.enoughBitRate)
                 if self.healthySeconds >= 5 {
                     self.targetFPS = rates.first(where: { $0 > self.targetFPS }) ?? self.targetFPS
                     self.healthySeconds = 0
@@ -1641,58 +2062,82 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         }
     }
 
-    /// Keeps the bit rate below what the current path carries without queueing. Data that
-    /// waits in a queue shows up as round trips longer than the path's quickest one, so the
-    /// rate drops as soon as that wait grows and climbs back slowly while it stays short.
     /// Runs on the capture queue.
     private func adaptBitRate(now: TimeInterval) {
-        // AWDL leaves its channel for the Wi-Fi network about once a second, and everything
-        // sent meanwhile is acknowledged late at once. Those pauses come whatever the rate, so
-        // on AWDL the rate follows the typical wait over two seconds, pauses included.
         let onAWDL = ratePrimaryRank == NetworkPath.peerToPeer.rank
-        guard now - lastRateCheck >= (onAWDL ? 2 : 0.25), let encoder else { return }
-        lastRateCheck = now
+        guard nearbyRate.isDue(onAWDL: onAWDL, at: now), let encoder else { return }
         sendLock.lock(); let current = sendSession; sendLock.unlock()
         guard let current else { return }
-        let samples = current.takeRoundTrips().sorted()
-        guard !samples.isEmpty else { return }
-        // The quickest round trip over the last ten seconds stands for the empty path.
-        quickestRoundTrips.append((now, samples[0]))
-        quickestRoundTrips.removeAll { now - $0.time > 10 }
-        let base = quickestRoundTrips.map(\.ms).min() ?? samples[0]
-        // Single long round trips also come from Wi-Fi itself and lowering the rate does not
-        // help them, so react to the typical wait and to waits that stay long.
-        let typicalWait = samples[samples.count / 2] - base
-        if onAWDL {
-            if queuedBytes > 1_000_000 || typicalWait > 40 {
-                encoder.setBitRate(Int(Double(encoder.bitRate) * 0.85))
-            } else if typicalWait < 15 {
-                encoder.setBitRate(Int(Double(encoder.bitRate) * 1.08))
-            }
-            return
-        }
-        let slowWait = samples[samples.count * 9 / 10] - base
-        if queuedBytes > 1_000_000 || typicalWait > 25 || slowWait > 60 {
-            encoder.setBitRate(Int(Double(encoder.bitRate) * 0.85))
-        } else if slowWait < 20 {
-            encoder.setBitRate(Int(Double(encoder.bitRate) * 1.03))
+        let next = nearbyRate.next(after: encoder.bitRate, roundTrips: current.takeRoundTrips(),
+                                   delivered: current.takeAcknowledgedBytes(), queued: queuedBytes,
+                                   onAWDL: onAWDL, at: now)
+        let rate = min(next, decodableRate.most ?? next)
+        if rate != encoder.bitRate { encoder.setBitRate(rate) }
+        if logsCalls, now - callLogAt >= 1 {
+            callLogAt = now
+            linkLog.info("nearby at \(rate / 1000) kbps, \(self.nearbyRate.summary, privacy: .public), \(self.queuedBytes / 1000) KB queued, link \(self.ratePrimaryRank ?? -1), iPad \(self.callReport, privacy: .public)")
         }
     }
 
-    private func enqueueVideo(_ type: WireType, _ payload: Data) {
+    /// The same for a call. Runs on the capture queue.
+    private func adaptRemoteRate(now: TimeInterval) {
+        sendLock.lock(); let current = sendSession; sendLock.unlock()
+        guard remoteRate.isDue(at: now), let current, let encoder else { return }
+        let path = current.primaryPath, skipped = encoder.takeSkippedFrames()
+        callSkips += skipped
+        callDrops += leftOut
+        callFrames += offered
+        defer { leftOut = 0; offered = 0 }
+        let next = remoteRate.next(after: encoder.bitRate, roundTrips: current.takeRoundTrips(),
+                                   delivered: current.takeAcknowledgedBytes(),
+                                   skipped: skipped, leftOut: leftOut, queued: path.missing ?? queuedBytes,
+                                   path: path.bitRate, wait: path.wait, at: now)
+        let rate = min(next, decodableRate.most ?? next)
+        if rate != encoder.bitRate { encoder.setBitRate(rate, floor: RemoteRate.floor) }
+        // Cuts, and every step up of half as much again.
+        if rate < loggedRemoteRate || Double(rate) > Double(loggedRemoteRate) * 1.5 || (logsCalls && now - callLogAt >= 1) {
+            callLogAt = now
+            linkLog.info("call at \(rate / 1000) kbps, was \(self.loggedRemoteRate / 1000), \((path.missing ?? self.queuedBytes) / 1000) KB under way, \(path.summary, privacy: .public), left out \(self.callDrops)+\(self.callSkips) of \(self.callFrames), changed \(Int(self.callChange * 100)) %, iPad \(self.callReport, privacy: .public)")
+            callChange = 0
+            callSkips = 0
+            callDrops = 0
+            callFrames = 0
+            loggedRemoteRate = rate
+        }
+    }
+
+    private func enqueue(_ type: WireType, _ payload: Data) {
         sendLock.lock()
         let current = sendSession
         sendLock.unlock()
         current?.send(type, payload)
     }
 
-    /// While a driver is replaced, macOS gives the touch and pen devices its generic HID driver,
+    /// When a phone line stops for seconds, sound would go on piling up, and then hold up all that
+    /// comes after it. Nobody wants to hear it that late either.
+    private func sendSound(_ sound: SoundPacket) {
+        sendLock.lock()
+        let current = sendSession
+        sendLock.unlock()
+        guard let current else { return }
+        if devicePlaysSoundFrames, current.hasLooseWay {
+            for frames in soundCompressor.add(sound) { current.sendLoose(.soundFrames, frames.encoded()) }
+        } else if devicePlaysSoundFrames, current.isOnCall {
+            // Nothing gets lost over TCP, so the newest moment is enough.
+            for frames in soundCompressor.add(sound) { current.send(.soundFrames, frames.newest.encoded()) }
+        } else if current.primaryPath.lateness ?? 0 < 0.4 {
+            current.send(.sound, sound.encoded())
+        }
+    }
+
+    /// While a driver is replaced, macOS gives the touch, pen and trackpad devices its generic HID driver,
     /// which stays after the new one is active; fresh devices are matched by the new driver.
     func reattachTouch() {
         guard displayID != 0, touchDevice != nil else { return }
         let id = displayID
         touchDevice = nil
         penDevice = nil
+        Task { @MainActor [remoteInput] in await remoteInput?.remakeTrackpad() }
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard let self, self.displayID == id, self.touchDevice == nil,

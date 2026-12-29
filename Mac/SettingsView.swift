@@ -112,7 +112,7 @@ private struct GeneralPane: View {
         Pane {
             Section {
                 Stage(model: model) {
-                    LinkIndicator(status: model.route, running: model.running)
+                    LinkIndicator(status: model.route, running: model.running, path: model.path)
                 } deviceDetail: {
                     StatusLine(on: model.running,
                                text: model.running ? "mac.state.connected"
@@ -312,29 +312,31 @@ private final class DesktopPictures: ObservableObject {
 private struct LinkIndicator: View {
     let status: WireSession.LinkStatus
     let running: Bool
+    /// The network path of a rank; none for USB.
+    let path: (Int) -> NetworkPath?
 
     var body: some View {
         let primary = running ? status.primaryRank : nil
-        Connector(symbol: primary.map(Self.symbol) ?? "ellipsis", active: primary != nil,
-                  title: primary.map(Self.name) ?? "") {
+        Connector(symbol: primary.map(symbol) ?? "ellipsis", active: primary != nil,
+                  title: primary.map(name) ?? "") {
             ForEach(running ? status.ranks.filter { $0 != primary } : [], id: \.self) { rank in
-                Label(L10n.tr("mac.link.standby", Self.name(rank)), systemImage: Self.symbol(rank))
+                Label(L10n.tr("mac.link.standby", name(rank)), systemImage: symbol(rank))
             }
         }
     }
 
-    /// USB is rank 0; the network paths follow, best first.
-    private static func symbol(_ rank: Int) -> String {
-        switch NetworkPath(rank: rank) {
+    private func symbol(_ rank: Int) -> String {
+        switch path(rank) {
         case nil: return "cable.connector"
         case .wiredLAN: return "network"
         case .peerToPeer, .wifiAware: return "antenna.radiowaves.left.and.right"
         case .wifiLAN: return "wifi"
+        case .remote: return "globe"
         }
     }
 
-    private static func name(_ rank: Int) -> String {
-        NetworkPath(rank: rank).map { L10n.tr("mac.path.\(String(describing: $0))") } ?? L10n.tr("mac.route.usb")
+    private func name(_ rank: Int) -> String {
+        path(rank).map { L10n.tr("mac.path.\(String(describing: $0))") } ?? L10n.tr("mac.route.usb")
     }
 }
 

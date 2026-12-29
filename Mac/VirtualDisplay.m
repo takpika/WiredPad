@@ -24,6 +24,10 @@ static NSString *displayError;
 static NSString *lastDisplayUUID;
 static BOOL heldDisplayHDR;
 static BOOL heldDisplayWideColor;
+static uint32_t heldDisplayRoom;
+static uint32_t heldDisplaySerial;
+/// The size and rate the held display has now.
+static NSArray<NSNumber *> *heldDisplayModes;
 /// The mode transfer function that makes macOS treat a virtual display as able to show EDR.
 static const uint32_t hdrTransferFunction = 1;
 
@@ -69,9 +73,14 @@ BOOL WiredPadResizeDisplay(uint32_t width, uint32_t height, uint32_t logicalWidt
     Class modeClass = NSClassFromString(@"CGVirtualDisplayMode");
     Class settingsClass = NSClassFromString(@"CGVirtualDisplaySettings");
     if (!heldDisplay || !modeClass || !settingsClass) return NO;
+    // Even the same modes, set again, take the display back to macOS's default resolution.
+    NSArray<NSNumber *> *modes = @[@(width), @(height), @(logicalWidth), @(logicalHeight), @(refreshRate)];
+    if ([modes isEqual:heldDisplayModes]) return YES;
     @try {
-        return [heldDisplay applySettings:displaySettings(settingsClass, modeClass, width, height,
-                                                          logicalWidth, logicalHeight, refreshRate)];
+        BOOL ok = [heldDisplay applySettings:displaySettings(settingsClass, modeClass, width, height,
+                                                             logicalWidth, logicalHeight, refreshRate)];
+        heldDisplayModes = ok ? modes : nil;
+        return ok;
     } @catch (NSException *exception) {
         return NO;
     }
@@ -82,6 +91,7 @@ void WiredPadDestroyDisplay(void) {
     // brightness control around; turning it off first removes that.
     if (heldDisplay) setDisplayEnabled((uint32_t)[[heldDisplay valueForKey:@"displayID"] unsignedIntValue], false);
     heldDisplay = nil;
+    heldDisplayModes = nil;
     lastDisplayUUID = nil;
 }
 
@@ -120,9 +130,18 @@ const char *WiredPadDisplayError(void) {
     return displayError.UTF8String ?: "Unknown virtual display error";
 }
 
-uint32_t WiredPadCreateDisplay(uint32_t width, uint32_t height, uint32_t logicalWidth, uint32_t logicalHeight, uint32_t refreshRate, uint32_t pixelsPerInch, BOOL hdr, BOOL wideColor) {
-    // A display kept from an earlier session is reused unless its dynamic range or gamut differs.
-    if (heldDisplay && (heldDisplayHDR != hdr || heldDisplayWideColor != wideColor)) WiredPadDestroyDisplay();
+/// `width` and `height` are the size to start at, the screen ones the device's own, and `room`
+/// is the most pixels to a side that WiredPadResizeDisplay can later give the display. macOS
+/// keeps its settings for the display by `serial`.
+uint32_t WiredPadCreateDisplay(uint32_t width, uint32_t height, uint32_t screenWidth, uint32_t screenHeight, uint32_t room, uint32_t logicalWidth, uint32_t logicalHeight, uint32_t refreshRate, uint32_t pixelsPerInch, uint32_t serial, BOOL hdr, BOOL wideColor) {
+    // Room for the screen either way up, so a portrait iPad gets a portrait mode.
+    room = MAX(room, MAX(screenWidth, screenHeight));
+    // A display kept from an earlier session is reused unless it is another device's, its dynamic
+    // range or gamut differs, or it is too small for this one.
+    if (heldDisplay && (heldDisplaySerial != serial || heldDisplayHDR != hdr || heldDisplayWideColor != wideColor
+                        || heldDisplayRoom < room)) {
+        WiredPadDestroyDisplay();
+    }
     heldDisplayHDR = hdr;
     heldDisplayWideColor = wideColor;
     if (heldDisplay) {
@@ -139,21 +158,17 @@ uint32_t WiredPadCreateDisplay(uint32_t width, uint32_t height, uint32_t logical
     @try {
         CGVirtualDisplayDescriptor *descriptor = [descriptorClass new];
         [descriptor setValue:@"WiredPad" forKey:@"name"];
-        // Room for the screen either way up, so a portrait iPad gets a portrait mode.
-        uint32_t longSide = MAX(width, height);
-        [descriptor setValue:@(longSide) forKey:@"maxPixelsWide"];
-        [descriptor setValue:@(longSide) forKey:@"maxPixelsHigh"];
+        [descriptor setValue:@(room) forKey:@"maxPixelsWide"];
+        [descriptor setValue:@(room) forKey:@"maxPixelsHigh"];
         // corebrightnessd gives Apple's legacy display IDs a HID brightness control, which
         // CoreBrightnessDevice provides; other IDs get a display with no brightness at all.
         // Of those IDs, macOS's override file for the Thunderbolt Display sets only a name,
         // while the LED Cinema Display ones also replace the primaries and gamma.
         [descriptor setValue:@(0x0610) forKey:@"vendorID"];
         [descriptor setValue:@(0x9227) forKey:@"productID"];
-        // Serial 1 was turned with a private WindowServer call in a test build, and macOS
-        // remembers that per display; a new serial starts unturned.
-        [descriptor setValue:@(0x0002) forKey:@"serialNum"];
-        [descriptor setValue:[NSValue valueWithSize:NSMakeSize((double)width * 25.4 / pixelsPerInch,
-                                                              (double)height * 25.4 / pixelsPerInch)]
+        [descriptor setValue:@(serial) forKey:@"serialNum"];
+        [descriptor setValue:[NSValue valueWithSize:NSMakeSize((double)screenWidth * 25.4 / pixelsPerInch,
+                                                              (double)screenHeight * 25.4 / pixelsPerInch)]
                          forKey:@"sizeInMillimeters"];
         // The iPad's own gamut, Display P3 or sRGB, with a D65 white. macOS also plays HDR
         // video only on a wide-gamut external display, whatever its EDR headroom.
@@ -169,7 +184,12 @@ uint32_t WiredPadCreateDisplay(uint32_t width, uint32_t height, uint32_t logical
         void (^termination)(id, id) = ^(id _unused, id _display) {};
         [descriptor setTerminationHandler:termination];
 
-        CGVirtualDisplay *display = [(CGVirtualDisplay *)[displayClass alloc] initWithDescriptor:descriptor];
+        CGVirtualDisplay *display = nil;
+        // For a moment after a display is destroyed, macOS refuses another with its serial number.
+        for (int attempt = 0; attempt < 30 && !display; ++attempt) {
+            if (attempt > 0) usleep(100000);
+            display = [(CGVirtualDisplay *)[displayClass alloc] initWithDescriptor:descriptor];
+        }
         if (!display) {
             displayError = @"display.error.create";
             return 0;
@@ -181,6 +201,9 @@ uint32_t WiredPadCreateDisplay(uint32_t width, uint32_t height, uint32_t logical
             return 0;
         }
         heldDisplay = display;
+        heldDisplayRoom = room;
+        heldDisplaySerial = serial;
+        heldDisplayModes = @[@(width), @(height), @(logicalWidth), @(logicalHeight), @(refreshRate)];
         return (uint32_t)[[display valueForKey:@"displayID"] unsignedIntValue];
     } @catch (NSException *exception) {
         displayError = exception.reason ?: @"Virtual display API failed.";

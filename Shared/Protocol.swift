@@ -1,3 +1,4 @@
+import AVFAudio
 import Foundation
 
 enum WireType: UInt8 {
@@ -65,6 +66,30 @@ enum WireType: UInt8 {
     case signResponse = 43
     /// Mac to iPad, a `SignCancel`: the prompt for a `SignRequest` is no longer wanted.
     case signCancel = 44
+
+    // The keyboard and trackpad on the iPad's screen.
+    /// Mac to iPad, a `Deck`: what to show under the Mac's screen.
+    case deck = 50
+    /// iPad to Mac, a `HeldKeys`: a key went down or up, or is still held.
+    case heldKeys = 51
+    /// iPad to Mac, a `TrackpadEvent`.
+    case trackpad = 52
+
+    // The iPad as a sound output of the Mac.
+    /// Mac to iPad, one byte: 1 while the iPad is the Mac's chosen sound output, when its
+    /// volume buttons are for its own volume.
+    case soundOutput = 60
+    /// Mac to iPad, a `SoundPacket`.
+    case sound = 61
+    /// A `SoundVolume`. iPad to Mac when the Mac chooses it and when its volume changes; Mac to
+    /// iPad when the volume changes on the Mac.
+    case soundVolume = 62
+    /// Mac to iPad, a `SoundFrames`: the sound on a call, sent loose.
+    case soundFrames = 63
+
+    // Reaching the Mac from another network, such as over a VPN.
+    /// Mac to iPad, a `MacReach`.
+    case reach = 70
 }
 
 enum LinkKind: String, Codable {
@@ -80,6 +105,9 @@ struct LinkHello: Codable {
     let received: UInt64
     /// True when this link should join an existing session rather than start one.
     let resume: Bool
+    /// True when the video area may outgrow the screen this Mac is first told, as when an iPhone
+    /// that folds is opened. WiredPad 0.1 leaves this out.
+    var letsVideoGrow: Bool? = nil
 }
 
 struct LinkWelcome: Codable {
@@ -92,6 +120,17 @@ struct LinkWelcome: Codable {
     var interface: InterfaceClass? = nil
 }
 
+/// Where a paired iPad can call this Mac while it is on another network. The Mac sends it in
+/// every session, and again when an address changes.
+struct MacReach: Codable, Equatable {
+    /// The most addresses the Mac gives.
+    static let limit = 8
+
+    /// IP addresses.
+    let hosts: [String]
+    let port: UInt16
+}
+
 /// How one end of a network link is attached.
 enum InterfaceClass: String, Codable {
     case wired, wifi, peerToPeer, wifiAware, other
@@ -100,6 +139,9 @@ enum InterfaceClass: String, Codable {
 /// Network paths between the Mac and the iPad, best first. USB always comes before all of them.
 enum NetworkPath: Int, Comparable, CaseIterable {
     case wiredLAN, peerToPeer, wifiAware, wifiLAN
+    /// The iPad called the Mac at an address it was given, over a VPN or through a router. It is used
+    /// only while no other path is there.
+    case remote
 
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 
@@ -215,10 +257,31 @@ struct DisplayHello: Codable {
     /// How the device confirms signatures: "touchID", "faceID" or "opticID", or nil without any.
     /// Older apps leave it out.
     var biometry: String? = nil
+    /// Whether the app can show a `Deck`. Older apps leave it out.
+    var showsDeck: Bool? = nil
+    /// Whether the app plays the Mac's sound. Older apps leave it out.
+    var playsSound: Bool? = nil
+    /// Whether it also plays `SoundFrames`. Older apps leave it out.
+    var playsSoundFrames: Bool? = nil
+    /// Whether the device folds, so its video area can outgrow the screen it started on. Older
+    /// apps leave it out.
+    var folds: Bool? = nil
+
+    /// Whether the video area can outgrow the screen given here. WiredPad 0.1 does not say, and
+    /// on an iPhone that folds it always gives the outer screen, so any iPhone may.
+    var mayGrow: Bool { folds ?? (deviceKind == "iPhone") }
+
+    /// Whether the display made for this device can have a size.
+    func fits(_ size: DisplaySize) -> Bool {
+        mayGrow || (max(size.width, size.height) <= width && min(size.width, size.height) <= height)
+    }
 }
 
 /// The video area in pixels, as it is oriented on the iPad, and in points.
 struct DisplaySize: Codable, Equatable {
+    /// The most pixels to a side.
+    static let limit = 4096
+
     let width: Int
     let height: Int
     let logicalWidth: Int
@@ -239,6 +302,8 @@ struct VideoTelemetry: Codable {
     let averageProcessingMS: Double
     let queuedBytes: Int
     let bitRate: Int
+    /// The iPad's playing of the Mac's sound, while there is some.
+    var sound: SoundReport? = nil
 }
 
 struct DiagnosticsControl: Codable {
@@ -247,6 +312,169 @@ struct DiagnosticsControl: Codable {
 
 struct VolumeStep: Codable {
     let direction: Int
+}
+
+/// What the iPad shows under the Mac's screen, as on a laptop. It is chosen on the Mac; an iPhone
+/// that stands half open like one shows it anyway.
+struct Deck: Codable, Equatable {
+    enum Arrangement: String, Codable, CaseIterable {
+        case both, keyboard, trackpad, hidden
+    }
+
+    let arrangement: Arrangement
+    let keyboard: KeyboardLayout
+}
+
+/// The Mac's keyboard, for the iPad to draw one that types what it shows.
+struct KeyboardLayout: Codable, Equatable {
+    enum Shape: String, Codable { case ansi, iso, jis }
+
+    struct Label: Codable, Equatable {
+        let plain: String
+        let shifted: String
+    }
+
+    let shape: Shape
+    /// What the character keys type in the Mac's current layout, by HID keyboard usage.
+    let labels: [Int: Label]
+}
+
+/// Every key held on the iPad's keyboard, as HID keyboard usages, modifiers included. The iPad
+/// repeats it while a key is held, so the Mac can tell a held key from a stalled link.
+struct HeldKeys: Codable, Equatable {
+    static let repeatInterval = 0.1
+
+    let usages: [Int]
+    /// The globe key, which is no keyboard usage.
+    let globe: Bool
+}
+
+enum GesturePhase: Int, Codable {
+    case began, changed, ended
+}
+
+/// What the fingers on the iPad's trackpad do. Distances are in inches of finger travel, x to
+/// the right and y down.
+enum TrackpadEvent: Codable {
+    /// A finger came down, which stops a scroll that is still coasting.
+    case touched
+    case move(x: Double, y: Double)
+    /// The mouse buttons now down: bit 0 is the left one, bit 1 the right one.
+    case buttons(Int)
+    /// The left button went down to drag, right after the tap that asked for it.
+    case grab
+    case scroll(x: Double, y: Double, phase: GesturePhase)
+    /// The fingers left a scroll at this speed, in inches per second.
+    case scrollEnded(velocityX: Double, velocityY: Double)
+    /// How far the fingers spread, as a fraction of their distance.
+    case magnify(Double, phase: GesturePhase)
+    /// Three or more fingers sideways or up and down, as a fraction of a full swipe so far.
+    /// Up and right are positive.
+    case swipe(vertical: Bool, progress: Double, phase: GesturePhase)
+    /// The fingers left a swipe at this speed, in full swipes per second.
+    case swipeEnded(vertical: Bool, progress: Double, velocity: Double)
+}
+
+/// A moment of the Mac's sound.
+struct SoundPacket {
+    let sampleRate: Int
+    /// The left and right sample of each frame in turn.
+    let samples: [Int16]
+
+    /// The sample rate as four big-endian bytes, then the samples, little-endian.
+    func encoded() -> Data {
+        var data = Data(capacity: 4 + samples.count * 2)
+        withUnsafeBytes(of: UInt32(sampleRate).bigEndian) { data.append(contentsOf: $0) }
+        samples.map(\.littleEndian).withUnsafeBytes { data.append(contentsOf: $0) }
+        return data
+    }
+
+    init(sampleRate: Int, samples: [Int16]) {
+        self.sampleRate = sampleRate
+        self.samples = samples
+    }
+
+    init?(_ data: Data) {
+        guard data.count >= 4, (data.count - 4) % 4 == 0 else { return nil }
+        sampleRate = data.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+        guard (8_000...384_000).contains(sampleRate) else { return nil }
+        var samples = [Int16](repeating: 0, count: (data.count - 4) / 2)
+        _ = samples.withUnsafeMutableBytes { data.dropFirst(4).copyBytes(to: $0) }
+        self.samples = samples.map(Int16.init(littleEndian:))
+    }
+}
+
+/// The Mac's sound on a call, compressed with Opus. As it was, it would take a tenth of a phone
+/// line and hundreds of packets a second. Each message also has the last moments again, so that a
+/// lost one leaves no gap.
+struct SoundFrames {
+    static let sampleRate = 48_000
+    /// Samples of each channel in a moment: 20 ms.
+    static let length = 960
+    /// The number of the first moment, counted from the start of the sound.
+    let first: UInt32
+    let moments: [Data]
+
+    static var format: AVAudioFormat? {
+        var description = AudioStreamBasicDescription(
+            mSampleRate: Double(sampleRate), mFormatID: kAudioFormatOpus, mFormatFlags: 0, mBytesPerPacket: 0,
+            mFramesPerPacket: UInt32(length), mBytesPerFrame: 0, mChannelsPerFrame: 2, mBitsPerChannel: 0, mReserved: 0)
+        return AVAudioFormat(streamDescription: &description)
+    }
+
+    /// Only the moment that was not in the message before.
+    var newest: SoundFrames {
+        SoundFrames(first: first &+ UInt32(max(0, moments.count - 1)), moments: Array(moments.suffix(1)))
+    }
+
+    /// The number as four big-endian bytes, then each moment after its length in two.
+    func encoded() -> Data {
+        var data = Data()
+        withUnsafeBytes(of: first.bigEndian) { data.append(contentsOf: $0) }
+        for moment in moments {
+            withUnsafeBytes(of: UInt16(moment.count).bigEndian) { data.append(contentsOf: $0) }
+            data.append(moment)
+        }
+        return data
+    }
+
+    init(first: UInt32, moments: [Data]) {
+        self.first = first
+        self.moments = moments
+    }
+
+    init?(_ data: Data) {
+        let bytes = [UInt8](data)
+        guard bytes.count > 4 else { return nil }
+        first = bytes[0..<4].reduce(0) { $0 << 8 | UInt32($1) }
+        var moments: [Data] = [], index = 4
+        while index < bytes.count {
+            guard index + 2 <= bytes.count else { return nil }
+            let end = index + 2 + (Int(bytes[index]) << 8 | Int(bytes[index + 1]))
+            guard end > index + 2, end <= bytes.count else { return nil }
+            moments.append(Data(bytes[index + 2..<end]))
+            index = end
+        }
+        self.moments = moments
+    }
+}
+
+/// How loud the iPad is as a sound output of the Mac.
+struct SoundVolume: Codable, Equatable {
+    /// From 0 to 1, as on the iPad's own slider.
+    var level: Float
+    /// Silenced on the Mac, which leaves the level as it is.
+    var muted = false
+}
+
+/// How the Mac's sound has played on the iPad.
+struct SoundReport: Codable, Equatable {
+    /// How long it waits after its arrival.
+    let waitingMS: Double
+    /// How long the iPad's own output takes after that.
+    let outputMS: Double
+    /// How often it ran out since the connection began.
+    let gaps: Int
 }
 
 struct BrightnessLevel: Codable {
@@ -282,6 +510,8 @@ struct AccessoryBatteries: Codable, Equatable {
 enum Wire {
     static let version = 4
     static let port: UInt16 = 41027
+    /// Where the Mac takes calls from paired iPads on other networks.
+    static let callPort: UInt16 = 41028
     static let sessionService = "_wiredpad._tcp"
     static let pairingService = "_wiredpad-pair._tcp"
     static let maxPayload = 12 * 1024 * 1024

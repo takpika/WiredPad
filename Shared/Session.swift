@@ -35,6 +35,8 @@ protocol WireLink: AnyObject {
     var inbox: PacketInbox { get }
     /// Called once when the link fails or is closed.
     var onClose: (() -> Void)? { get set }
+    /// Safe from any thread.
+    var isClosed: Bool { get }
     /// Bytes handed to `send` that the transport has not taken yet. Safe from any thread.
     var pendingBytes: Int { get }
     func start()
@@ -73,14 +75,26 @@ final class NetworkLink: WireLink {
     /// Gives up as soon as there is no route instead of waiting for one, so a stale
     /// Bonjour result is retried right away.
     var closesWhenWaiting = false
+    /// The iPad opened this link by calling the Mac, instead of the Mac connecting to the iPad.
+    var isCall = false
     private let queue: DispatchQueue
     private let lock = NSLock()
     private var closed = false
     private var pending = 0
+    /// Set when the connection runs over UDP.
+    private let datagrams: DatagramStream?
+    /// The start of a message whose rest has not arrived over UDP yet.
+    private var partial = Data()
 
     var pendingBytes: Int {
+        if let datagrams { return datagrams.waitingBytes }
         lock.lock(); defer { lock.unlock() }
         return pending
+    }
+
+    var isClosed: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return closed
     }
 
     /// The local interface the connection runs over, once it is ready.
@@ -97,18 +111,46 @@ final class NetworkLink: WireLink {
         }
     }
 
-    init(kind: LinkKind, connection: NWConnection, queue: DispatchQueue) {
+    init(kind: LinkKind, connection: NWConnection, queue: DispatchQueue, isDatagram: Bool = false) {
         self.kind = kind
         self.connection = connection
         self.queue = queue
+        datagrams = isDatagram ? DatagramStream(connection: connection, queue: queue) : nil
+        datagrams?.onData = { [weak self] data in self?.receive(data) }
+        datagrams?.onLoose = { [weak self] data in
+            if let type = data.first { self?.inbox.deliver(type, Data(data.dropFirst())) }
+        }
+        datagrams?.onEnd = { [weak self] in self?.close() }
     }
+
+    var isDatagram: Bool { datagrams != nil }
+
+    /// Sends a small message that is of no use late, on its own. Only UDP can.
+    func sendLoose(_ type: WireType, _ payload: Data) { datagrams?.sendLoose(Data([type.rawValue]) + payload) }
+
+    /// Over UDP, how long packets took there and back since the last call, in milliseconds.
+    func takeRoundTrips() -> [Double]? { datagrams?.takeRoundTrips() }
+    func takeArrivedBytes() -> Int? { datagrams?.takeArrivedBytes() }
+    /// What the path is known to carry, in bits per second. Only UDP tells.
+    var pathBitRate: Int? { datagrams?.bitRate }
+    /// Bytes sent that have not arrived. Unlike the session's figure, this does not grow with
+    /// everything behind a lost packet while that is sent again. Only UDP tells.
+    var missingBytes: Int? { datagrams?.missingBytes }
+    /// For how long nothing newer has arrived at the other side. Only UDP tells.
+    var lateness: TimeInterval? { datagrams?.lateness }
+    /// The same while pictures are made at this bit rate. That rate rises step by step, so the path
+    /// is not taken to carry much more.
+    func lateness(at bitRate: Int) -> TimeInterval? { datagrams?.lateness(atMost: Double(bitRate) * 1.5 / 8) }
+    var pathWait: TimeInterval? { datagrams?.pathWait }
+    func expect(bitRate: Int) { datagrams?.expect(bitRate: bitRate) }
+    var summary: String { datagrams?.summary ?? "" }
 
     func start() {
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
             case .ready:
                 self?.onReady?()
-                self?.receiveHeader()
+                if let datagrams = self?.datagrams { datagrams.open() } else { self?.receiveHeader() }
             case .failed(let error):
                 linkLog.error("\(self?.kind.rawValue ?? "", privacy: .public) link failed: \(error.localizedDescription, privacy: .public)")
                 self?.finish()
@@ -125,6 +167,7 @@ final class NetworkLink: WireLink {
     }
 
     func send(_ packet: Data) {
+        if let datagrams { return datagrams.send(packet) }
         let count = packet.count
         lock.lock(); pending += count; lock.unlock()
         connection.send(content: packet, completion: .contentProcessed { [weak self] error in
@@ -135,8 +178,24 @@ final class NetworkLink: WireLink {
     }
 
     func close() {
-        connection.cancel()
+        if let datagrams {
+            datagrams.close { [connection] in connection.cancel() }
+        } else {
+            connection.cancel()
+        }
         finish()
+    }
+
+    /// Takes messages out of the bytes that came over UDP.
+    private func receive(_ data: Data) {
+        partial.append(data)
+        while partial.count >= 5 {
+            guard let header = WireFraming.header(Data(partial.prefix(5))) else { return close() }
+            guard partial.count >= 5 + header.length else { return }
+            let start = partial.startIndex + 5
+            inbox.deliver(header.type, Data(partial[start..<start + header.length]))
+            partial = Data(partial[(start + header.length)...])
+        }
     }
 
     private func finish() {
@@ -205,6 +264,7 @@ final class WireSession {
     private final class Attached {
         let link: WireLink
         let rank: Int
+        let attachedAt: TimeInterval
         var lastReceive: TimeInterval
         /// Every sequence up to this one has been sent on this link or acknowledged.
         var sentThrough: UInt64 = 0
@@ -216,6 +276,7 @@ final class WireSession {
         init(_ link: WireLink, rank: Int, now: TimeInterval) {
             self.link = link
             self.rank = rank
+            attachedAt = now
             lastReceive = now
             lastPong = now
         }
@@ -228,7 +289,11 @@ final class WireSession {
     }
 
     private var links: [Attached] = []
-    private var primary: WireLink?
+    private var primary: WireLink? {
+        didSet { statsLock.lock(); measured = primary as? NetworkLink; statsLock.unlock() }
+    }
+    /// The primary, for `takeRoundTrips`.
+    private weak var measured: NetworkLink?
     /// The one standby link kept busy with filler while the primary is wired. An idle Wi-Fi
     /// link stalls when it suddenly has to carry the stream: the radio dozes, its rate drops
     /// and TCP starts slow again. Filler keeps it ready at a fraction of the stream's airtime.
@@ -243,6 +308,7 @@ final class WireSession {
     private var unackedHead = 0
     private let statsLock = NSLock()
     private var _unackedBytes = 0
+    private var acknowledgedBytes = 0
     private var delivered: UInt64 = 0
     private var reorder: [UInt64: (UInt8, Data)] = [:]
     private var roundTrips: [Double] = []
@@ -250,12 +316,16 @@ final class WireSession {
     private var lastHeartbeat: TimeInterval = 0
     private var lastPing: TimeInterval = 0
     private var lastStatus: LinkStatus?
+    /// What the last call carried, in bits per second.
+    private var lastCallBitRate: Int?
     private var invalidated = false
     private(set) var handovers = 0
     private(set) var resentPackets = 0
     private(set) var duplicatePackets = 0
 
     static let linkTimeout: TimeInterval = 1.2
+    /// A path across the internet can pause for seconds and still go on.
+    static let remoteLinkTimeout: TimeInterval = 10
     static let pingInterval: TimeInterval = 0.1
     /// A link that answers slower than this is not used while a responsive one is there.
     static let responsiveDelay: TimeInterval = 0.08
@@ -289,7 +359,21 @@ final class WireSession {
         statsLock.lock(); defer { statsLock.unlock() }
         let taken = roundTrips
         roundTrips.removeAll(keepingCapacity: true)
-        return taken
+        return measured?.takeRoundTrips() ?? taken
+    }
+
+    /// What the primary link's path is known to carry, in bits per second, and what the link says
+    /// for the log. Safe from any thread.
+    var primaryPath: (bitRate: Int?, wait: TimeInterval, missing: Int?, lateness: TimeInterval?, summary: String) {
+        statsLock.lock(); defer { statsLock.unlock() }
+        return (measured?.pathBitRate, measured?.pathWait ?? 0, measured?.missingBytes, measured?.lateness, measured?.summary ?? "")
+    }
+
+    /// Bytes the peer has acknowledged since the last call. Safe from any thread.
+    func takeAcknowledgedBytes() -> Int {
+        statsLock.lock(); defer { statsLock.unlock() }
+        defer { acknowledgedBytes = 0 }
+        return measured?.takeArrivedBytes() ?? acknowledgedBytes
     }
 
     /// Highest in-order sequence received. Read on `queue`.
@@ -343,10 +427,13 @@ final class WireSession {
             }
         }
         links.append(entry)
+        if rank == NetworkPath.remote.rank, let carried = lastCallBitRate { (link as? NetworkLink)?.expect(bitRate: carried) }
         linkLog.info("attached \(link.kind.rawValue, privacy: .public) link of rank \(rank), peer has \(peerReceived)")
         acknowledge(upTo: peerReceived)
         choosePrimary()
         link.send(heartbeatPacket())
+        // It may have closed since the handshake, before anyone here was told.
+        if link.isClosed { detach(link) }
     }
 
     /// Queues a message for in-order delivery. Safe from any thread.
@@ -363,6 +450,32 @@ final class WireSession {
             self.statsLock.lock(); self._unackedBytes += packet.count; self.statsLock.unlock()
             for entry in self.links { self.feed(entry) }
         }
+    }
+
+    /// Whether `sendLoose` has a way now. Safe from any thread.
+    var hasLooseWay: Bool {
+        statsLock.lock(); defer { statsLock.unlock() }
+        return measured?.isDatagram == true
+    }
+
+    /// How late a picture would arrive while they are made at this bit rate. Only UDP tells.
+    /// Safe from any thread.
+    func lateness(at bitRate: Int) -> TimeInterval? {
+        statsLock.lock(); defer { statsLock.unlock() }
+        return measured?.lateness(at: bitRate)
+    }
+
+    /// Whether the session goes over a call now. Safe from any thread.
+    var isOnCall: Bool {
+        statsLock.lock(); defer { statsLock.unlock() }
+        return measured?.isCall == true
+    }
+
+    /// Sends a small message that may get lost, and does not wait for what was sent before it.
+    /// Safe from any thread.
+    func sendLoose(_ type: WireType, _ payload: Data) {
+        statsLock.lock(); let link = measured; statsLock.unlock()
+        link?.sendLoose(type, payload)
     }
 
     /// Closes every link and stops the session. Call on `queue`.
@@ -401,6 +514,8 @@ final class WireSession {
             // Acknowledge right away on the link it came in on, so the sender's round-trip
             // times show how long data waits on that path.
             link.send(Wire.packet(.ack, WireFraming.uint64(delivered)))
+        case WireType.soundFrames.rawValue:
+            onMessage?(type, data)
         case WireType.linkPing.rawValue:
             link.send(Wire.packet(.linkPong, data))
         case WireType.linkPong.rawValue:
@@ -433,12 +548,13 @@ final class WireSession {
             unacked.removeFirst(unackedHead)
             unackedHead = 0
         }
-        if freed > 0 { statsLock.lock(); _unackedBytes -= freed; statsLock.unlock() }
+        if freed > 0 { statsLock.lock(); _unackedBytes -= freed; acknowledgedBytes += freed; statsLock.unlock() }
     }
 
     private func detach(_ link: WireLink) {
         guard links.contains(where: { $0.link === link }) else { return }
         links.removeAll { $0.link === link }
+        if let carried = (link as? NetworkLink)?.pathBitRate { lastCallBitRate = carried }
         if warmStandby === link { warmStandby = nil }
         linkLog.info("lost \(link.kind.rawValue, privacy: .public) link")
         choosePrimary()
@@ -455,13 +571,20 @@ final class WireSession {
         }
         let responsive = links.filter { $0.goodSince != nil }.sorted { $0.rank < $1.rank }
         let current = links.first { $0.link === primary }
-        let wired = NetworkPath.wiredLAN.rank
+        let wired = NetworkPath.wiredLAN.rank, remote = NetworkPath.remote.rank
+        // A standby Wi-Fi link dozes and answers late now and then, but any link between two
+        // devices that are near each other is better than a call as long as it does answer.
+        let nearby = links.filter {
+            $0.rank < remote && now - $0.attachedAt >= 1 && $0.worstDelay(now: now) < Self.stallDelay
+        }.min { $0.rank < $1.rank }
         // Two wireless links share the radio, and short stalls on one come with stalls on the
         // other, so a wireless primary is left only once it stops answering altogether.
         // Switching on every stall moves back and forth and resends data each time.
         let holds = current.map { $0.goodSince != nil || ($0.rank > wired && now - $0.lastPong < Self.stallDelay) }
         let best: Attached?
-        if let current, holds == true {
+        if current?.rank == remote, let nearby {
+            best = nearby
+        } else if let current, holds == true {
             // Move to a better-ranked link once it has stayed responsive for a moment; USB
             // takes over almost at once. Between wireless paths no rank is better: which one
             // to keep is decided by measuring them.
@@ -522,8 +645,9 @@ final class WireSession {
 
     private func tick() {
         let now = Self.now
-        for entry in links where now - entry.lastReceive > Self.linkTimeout {
-            entry.link.close()
+        for entry in links {
+            let timeout = entry.rank == NetworkPath.remote.rank ? Self.remoteLinkTimeout : Self.linkTimeout
+            if now - entry.lastReceive > timeout { entry.link.close() }
         }
         if let standby = warmStandby, standbyFillRate > 0, standby.pendingBytes < Self.standbyBacklog {
             let bytes = min(Self.standbyBacklog, Int(Double(standbyFillRate) * min(0.1, now - lastFill)))
@@ -551,7 +675,8 @@ final class WireSession {
 /// in the link's inbox until the session attaches it.
 enum LinkHandshake {
     /// Mac side: sends `hello` and waits for the iPad's welcome.
-    static func client(_ link: WireLink, hello: LinkHello, timeout: TimeInterval = 4,
+    /// `started` says that the link is already open, as when the iPad called.
+    static func client(_ link: WireLink, hello: LinkHello, started: Bool = false, timeout: TimeInterval = 4,
                        completion: @escaping (LinkWelcome?) -> Void) {
         let once = Once(completion)
         link.inbox.setHandler { [weak link] type, data in
@@ -565,7 +690,7 @@ enum LinkHandshake {
             once.call(welcome)
         }
         link.onClose = { once.call(nil) }
-        link.start()
+        if !started { link.start() }
         if let data = try? JSONEncoder().encode(hello) { link.send(Wire.packet(.linkHello, data)) }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak link] in
             if once.call(nil) { link?.close() }

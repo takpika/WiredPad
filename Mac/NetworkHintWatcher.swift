@@ -8,6 +8,13 @@ final class NetworkHintWatcher: NSObject, CBCentralManagerDelegate, CBPeripheral
     var onHint: ((NetworkHint.State) -> Void)?
     private var central: CBCentralManager?
     private var peripherals: [UUID: CBPeripheral] = [:]
+    /// The iPads that peripherals turned out to be.
+    private var devices: [UUID: UUID] = [:]
+
+    /// Whether an iPad is within Bluetooth range.
+    func isNear(_ deviceID: String) -> Bool {
+        devices.contains { $0.value.uuidString == deviceID && peripherals[$0.key]?.state == .connected }
+    }
 
     func start() {
         guard central == nil else { return }
@@ -74,6 +81,7 @@ final class NetworkHintWatcher: NSObject, CBCentralManagerDelegate, CBPeripheral
             peripheral.readValue(for: characteristic)
             return
         }
+        devices[peripheral.identifier] = state.deviceID
         onHint?(state)
     }
 }

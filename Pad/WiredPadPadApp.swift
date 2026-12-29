@@ -20,29 +20,13 @@ struct WiredPadPadApp: App {
         WindowGroup {
             ZStack {
                 Color.black.ignoresSafeArea()
+                ScreenReader(session: session).ignoresSafeArea()
                 if session.connected {
-                    TouchScreen(session: session) { points in
-                        session.sendTouches(points)
-                    }
-                    .ignoresSafeArea()
-                    if session.captureStopped {
-                        CaptureStoppedView()
-                    }
-                    if session.showDiagnostics {
-                        VStack {
-                            Spacer()
-                            Text(session.videoStatus)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(.white)
-                                .padding(6)
-                                .background(.black.opacity(0.65))
-                        }
-                        .allowsHitTesting(false)
-                    }
+                    PadConnectedView(session: session)
                 } else if !session.setupDone {
                     PadWelcomeView(session: session)
                 } else {
-                    PadWaitingView(session: session)
+                    PadWaitingView(session: session).clearOfFold()
                 }
             }
             .statusBarHidden()
@@ -51,6 +35,188 @@ struct WiredPadPadApp: App {
                 session.sceneChanged(phase)
             }
         }
+    }
+}
+
+/// Tells the session which screen the app is on, and whether that can become another one.
+private struct ScreenReader: UIViewRepresentable {
+    let session: PadSession
+
+    func makeUIView(context: Context) -> Reader {
+        let reader = Reader()
+        reader.session = session
+        return reader
+    }
+
+    func updateUIView(_ reader: Reader, context: Context) {}
+
+    final class Reader: UIView {
+        weak var session: PadSession?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            if #available(iOS 27.1, *) {
+                addInteraction(UIHingeInteraction { [weak self] _, update in
+                    if update.hinge != nil { self?.session?.folds = true }
+                })
+            }
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            report()
+        }
+
+        /// The screens of an iPhone that folds differ in size, so this follows every change.
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            report()
+        }
+
+        private func report() {
+            // The session publishes the screen, which it cannot do in the middle of a layout.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let screen = self.window?.windowScene?.screen else { return }
+                self.session?.screenChanged(to: screen)
+            }
+        }
+    }
+}
+
+/// Where an iPhone that folds is bent, while it is half open.
+private struct Fold {
+    /// What to keep clear. The fold is in its middle.
+    let band: CGRect
+
+    /// Whether one half is above the other, as on a laptop, rather than beside it, as in a book.
+    var isLaptop: Bool { band.width > band.height }
+    /// What to keep clear on either side of the fold.
+    var halfBand: CGFloat { min(band.width, band.height) / 2 }
+}
+
+private extension GeometryProxy {
+    var fold: Fold? {
+        guard #available(iOS 27.1, *), let region = reservedRegions(kind: .division).first else { return nil }
+        return Fold(band: region.frame)
+    }
+
+    /// The camera, where it takes a part of the screen.
+    var camera: CGRect? {
+        guard #available(iOS 27.1, *) else { return nil }
+        // The corner around the camera, where the status bar goes, is a region too.
+        return reservedRegions(kind: .occlusion).map(\.frame).min { $0.width * $0.height < $1.width * $1.height }
+    }
+}
+
+private extension View {
+    /// Puts the view into the half above the fold, or before it, of an iPhone that is half open.
+    func clearOfFold() -> some View {
+        GeometryReader { proxy in
+            let fold = proxy.fold
+            frame(width: fold?.isLaptop == false ? fold?.band.minX : nil,
+                  height: fold?.isLaptop == true ? fold?.band.minY : nil)
+        }
+    }
+}
+
+/// The Mac's screen, with the keyboard and trackpad under it while they are turned on in the
+/// Mac's menu. The Mac's screen takes the size that is left, as when the window changes size.
+///
+/// An iPhone standing half open like a laptop always has them, on the half that lies on the table.
+private struct PadConnectedView: View {
+    @ObservedObject var session: PadSession
+
+    var body: some View {
+        GeometryReader { proxy in
+            let safe = proxy.safeAreaInsets
+            GeometryReader { screen in content(on: screen, safe: safe) }
+                .ignoresSafeArea()
+        }
+    }
+
+    private func content(on screen: GeometryProxy, safe: EdgeInsets) -> some View {
+        let bent = screen.fold
+        let deck = session.deck
+        let arrangement = deck?.arrangement == .hidden && bent?.isLaptop == true ? .both : deck?.arrangement ?? .hidden
+        // With nothing but the Mac's screen to show, there is nothing to divide.
+        let fold = arrangement == .hidden ? nil : bent
+        let stack = fold?.isLaptop == false ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        return stack {
+            ZStack {
+                TouchScreen(session: session) { points in
+                    session.sendTouches(points)
+                }
+                if session.captureStopped {
+                    CaptureStoppedView()
+                }
+                if session.showDiagnostics {
+                    VStack {
+                        Spacer()
+                        Text(session.videoStatus)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(6)
+                            .background(.black.opacity(0.65))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .allowsHitTesting(false)
+                }
+            }
+            .frame(width: fold.map { $0.isLaptop ? $0.band.width : $0.band.minX },
+                   height: fold.map { $0.isLaptop ? $0.band.minY : $0.band.height })
+            .padding(fold?.isLaptop == true ? .bottom : .trailing, fold?.halfBand ?? 0)
+            if let deck, arrangement != .hidden {
+                // The outer screen of an iPhone that folds keeps one side clear for the camera in its
+                // corner, all the way down. Only what is next to the camera has to.
+                let camera = session.folds && fold == nil ? screen.camera : nil
+                let edges = deckEdges(safe: safe, fold: fold, camera: camera)
+                let metrics = metrics(arrangement, on: screen, edges: edges, safe: safe, fold: fold)
+                let top = screen.size.height - edges.bottom - metrics.height
+                let besideTrackpad = camera.map { $0.maxY > top + metrics.keyboardHeight } ?? false
+                InputDeck(layout: deck.keyboard, metrics: metrics, camera: camera?.offsetBy(dx: 0, dy: -top),
+                          trackpadEdges: besideTrackpad ? EdgeInsets(top: 0, leading: safe.leading,
+                                                                     bottom: 0, trailing: safe.trailing) : EdgeInsets(),
+                          pointsPerInch: PadSession.pointsPerInch,
+                          onKeys: { session.sendKeys($0) }, onTrackpad: { session.sendTrackpad($0) })
+                    .frame(maxHeight: fold == nil ? nil : .infinity, alignment: .top)
+                    .padding(edges)
+                    .background(InputDeck.background)
+            }
+        }
+    }
+
+    /// What to keep clear around the keyboard and trackpad.
+    private func deckEdges(safe: EdgeInsets, fold: Fold?, camera: CGRect?) -> EdgeInsets {
+        var edges = safe
+        if let fold, fold.isLaptop {
+            edges.top = fold.halfBand
+        } else if let fold {
+            edges.top += 3
+            edges.leading = fold.halfBand
+        } else {
+            edges.top = 3
+            if camera != nil {
+                edges.leading = 0
+                edges.trailing = 0
+            }
+        }
+        return edges
+    }
+
+    private func metrics(_ arrangement: Deck.Arrangement, on screen: GeometryProxy, edges: EdgeInsets,
+                         safe: EdgeInsets, fold: Fold?) -> DeckMetrics {
+        let whole = screen.size
+        guard let fold else {
+            return DeckMetrics(arrangement, in: CGSize(width: whole.width - edges.leading - edges.trailing,
+                                                       height: whole.height - safe.top - safe.bottom))
+        }
+        let start = CGPoint(x: fold.isLaptop ? edges.leading : fold.band.maxX,
+                            y: fold.isLaptop ? fold.band.maxY : edges.top)
+        return DeckMetrics(arrangement, filling: CGSize(width: whole.width - start.x - edges.trailing,
+                                                        height: whole.height - start.y - edges.bottom))
     }
 }
 
@@ -219,7 +385,7 @@ private struct PadWaitingView: View {
     }
 
     private var nativeMode: String {
-        let screen = UIScreen.main
+        let screen = session.screen
         let size = screen.nativeBounds.size
         let width = Int(max(size.width, size.height))
         let height = Int(min(size.width, size.height))
@@ -235,8 +401,10 @@ private struct PairedMacsView: View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(session.pairedMacs) { mac in Text(mac.name) }
-                        .onDelete { offsets in offsets.map { session.pairedMacs[$0] }.forEach(session.forget) }
+                    ForEach(session.pairedMacs) { mac in
+                        NavigationLink(mac.name) { MacAddressesView(session: session, mac: mac) }
+                    }
+                    .onDelete { offsets in offsets.map { session.pairedMacs[$0] }.forEach(session.forget) }
                 } footer: {
                     Text("ipad.paired.footer")
                 }
@@ -251,6 +419,49 @@ private struct PairedMacsView: View {
     }
 }
 
+/// Where this device calls a Mac while it is on another network.
+private struct MacAddressesView: View {
+    let session: PadSession
+    let mac: PairingStore.Peer
+    @State private var addresses: MacAddresses
+
+    init(session: PadSession, mac: PairingStore.Peer) {
+        self.session = session
+        self.mac = mac
+        _addresses = State(initialValue: MacAddresses.all[mac.id] ?? MacAddresses())
+    }
+
+    var body: some View {
+        List {
+            Section {
+                let hosts = addresses.given?.hosts ?? []
+                if hosts.isEmpty { Text("ipad.address.none").foregroundStyle(.secondary) }
+                ForEach(hosts, id: \.self) { Text(verbatim: $0).monospacedDigit() }
+            } header: {
+                Text("ipad.address.given")
+            } footer: {
+                Text(L10n.tr("ipad.address.given.detail", UIDevice.current.model))
+            }
+            Section {
+                TextField(L10n.tr("ipad.address.placeholder"), text: $addresses.added)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            } header: {
+                Text("ipad.address.added")
+            } footer: {
+                if addresses.added.isEmpty || MacAddresses.parse(addresses.added, port: Wire.callPort) != nil {
+                    Text("ipad.address.added.detail")
+                } else {
+                    Text("ipad.address.invalid").foregroundStyle(.red)
+                }
+            }
+        }
+        .navigationTitle(mac.name)
+        .onDisappear { session.setAddress(addresses.added, for: mac) }
+    }
+}
+
 final class PadSession: ObservableObject {
     @Published var status = L10n.tr("ipad.status.waiting")
     @Published var connected = false
@@ -258,13 +469,28 @@ final class PadSession: ObservableObject {
     @Published var showDiagnostics = false
     /// The Mac stopped capturing its screen, so the picture shown is no longer live.
     @Published var captureStopped = false
+    /// The keyboard and trackpad to show, once the Mac has said so.
+    @Published private(set) var deck: Deck?
     @Published private(set) var pairingPrompt: PairingPrompt?
     @Published private(set) var pairedMacs: [PairingStore.Peer] = []
     private var macVideoStatus = L10n.tr("mac.telemetry.waiting")
     fileprivate weak var canvas: TouchCanvas?
+    /// The screen the app is on. An iPhone that folds has two, and `UIScreen.main` stays the outer one.
+    @Published private(set) var screen = UIScreen.main
+    /// Whether this iPhone folds, so the app can move to its other screen.
+    fileprivate var folds = false
+    /// The Mac that was last told an iPhone's open size, or was due to be, and how that went.
+    private var lastTry: (macID: String, openSize: Bool, sawVideo: Bool)?
+
+    fileprivate func screenChanged(to screen: UIScreen) {
+        guard screen !== self.screen else { return }
+        self.screen = screen
+        sendBrightnessState()
+    }
     private lazy var decoder = HardwareVideoDecoder { [weak self] image in
         DispatchQueue.main.async {
             guard let self else { return }
+            self.lastTry?.sawVideo = true
             if self.canvas?.display(image) == true { self.displayedFrames += 1 }
             else { self.droppedFrames += 1 }
         }
@@ -287,6 +513,14 @@ final class PadSession: ObservableObject {
 #endif
     private var sentAccessoryBatteries: [AccessoryBattery]?
     private var needsFreshConnection = false
+    private let soundPlayer = SoundPlayer()
+    private var isSoundOutput = false
+    /// While the iPad is the Mac's sound output, the volume both have.
+    private var sharedVolume: Float = 0
+    private var sharedVolumeSetAt: TimeInterval = 0
+    /// Whether the Mac has a volume for this output, which its audio driver gives.
+    private var macHasVolume = false
+    private var volumeAnswer: DispatchWorkItem?
 
     struct PairingPrompt: Equatable {
         let macName: String
@@ -306,6 +540,14 @@ final class PadSession: ObservableObject {
     private var sessionMacName: String?
     private var route = WireSession.LinkStatus()
     private var linklessEnd: DispatchWorkItem?
+    private lazy var caller: MacCaller = {
+        let caller = MacCaller(queue: queue)
+        caller.onAnswer = { [weak self] link, hello in
+            guard let self, self.wantsCall else { return link.close() }
+            self.accept(link, hello: hello)
+        }
+        return caller
+    }()
     private var pairingServer: PairingServer?
     private var pairingFailures: [TimeInterval] = []
     private var pairingPausedUntil: TimeInterval = 0
@@ -353,8 +595,41 @@ final class PadSession: ObservableObject {
         networkHint?.update(onWiFiNetwork: onWiFiNetwork, port: wifiListener?.port?.rawValue)
     }
 
+    /// Whether no path but a call is left.
+    private var wantsCall: Bool { setupDone && !route.usb && !route.wifi }
+
+    /// Calls the Mac, or any paired one without a session, while nothing else connects.
+    private func updateCalls(after delay: TimeInterval) {
+        guard wantsCall, UIApplication.shared.applicationState != .background else { return caller.stop() }
+        let addresses = MacAddresses.all
+        let macs = pairing.peers.compactMap { peer -> MacCaller.Mac? in
+            guard session == nil || peer.id == sessionMacID, let known = addresses[peer.id],
+                  let key = pairing.key(for: peer.id) else { return nil }
+            return MacCaller.Mac(id: peer.id, key: key, endpoints: known.endpoints)
+        }
+        caller.call(macs, after: delay)
+    }
+
+    /// Takes an address typed in for a Mac.
+    fileprivate func setAddress(_ text: String, for mac: PairingStore.Peer) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard pairing.key(for: mac.id) != nil, text != MacAddresses.all[mac.id]?.added ?? "" else { return }
+        MacAddresses.all[mac.id, default: MacAddresses()].added = text
+        if session == nil { status = waitingStatus }
+        updateCalls(after: 0)
+    }
+
+    /// What the waiting screen says. A Mac whose address is known need not be on USB.
+    private var waitingStatus: String {
+        let known = MacAddresses.all
+        let canCall = pairing.peers.contains { known[$0.id]?.endpoints.isEmpty == false }
+        return L10n.tr(canCall ? "ipad.status.waiting.any" : "ipad.status.waiting")
+    }
+
     private func start() {
         guard setupDone else { return }
+        if session == nil { status = waitingStatus }
+        updateCalls(after: 2)
         wifiMonitor.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -372,6 +647,7 @@ final class PadSession: ObservableObject {
     }
 
     private func stopListeners() {
+        caller.stop()
         for listener in [usbListener, wifiListener, awareListener, pairListener] { listener?.cancel() }
         usbListener = nil
         wifiListener = nil
@@ -533,6 +809,8 @@ final class PadSession: ObservableObject {
     func forget(_ mac: PairingStore.Peer) {
         pairing.remove(peerID: mac.id)
         pairedMacs = pairing.peers
+        MacAddresses.all[mac.id] = nil
+        updateCalls(after: 0)
         restartWiFiListener()
         if mac.id == sessionMacID, let session {
             // Drop Wi-Fi paths from a removed Mac right away; USB stays trusted.
@@ -543,6 +821,7 @@ final class PadSession: ObservableObject {
     /// This end's view of a link's rank; the Mac ranks its links the same way.
     private static func rank(of link: NetworkLink) -> Int {
         if link.kind == .usb { return 0 }
+        if link.isCall { return NetworkPath.remote.rank }
         switch link.interfaceClass {
         case .wired: return NetworkPath.wiredLAN.rank
         case .peerToPeer: return NetworkPath.peerToPeer.rank
@@ -566,7 +845,11 @@ final class PadSession: ObservableObject {
             LinkHandshake.welcome(LinkWelcome(sessionID: session.id, iPadID: PairingStore.deviceID,
                                               iPadName: deviceName, received: received, resumed: true,
                                               interface: link.interfaceClass), on: link)
-            sessionQueue.async { session.attach(link, peerReceived: hello.received, rank: Self.rank(of: link)) }
+            sessionQueue.async {
+                // A call is made only after the one before has ended for this end.
+                if link.isCall { session.drop(rank: NetworkPath.remote.rank) }
+                session.attach(link, peerReceived: hello.received, rank: Self.rank(of: link))
+            }
             return
         }
         guard !hello.resume else {
@@ -600,10 +883,37 @@ final class PadSession: ObservableObject {
             self?.decoder.reset()
             created.attach(link, peerReceived: 0, rank: Self.rank(of: link))
         }
-        beginSession(created)
+        beginSession(created, with: hello)
     }
 
-    private func beginSession(_ session: WireSession) {
+    /// The size the Mac starts at, before it follows the canvas. WiredPad 0.1 on the Mac never
+    /// goes beyond it, so there a closed iPhone that folds gives one that its open screen fits
+    /// in. Opening at most doubles each side.
+    private func startingSize(for mac: LinkHello) -> CGSize {
+        let pixels = screen.nativeBounds
+        let long = max(pixels.width, pixels.height), short = min(pixels.width, pixels.height)
+        guard folds, screen === UIScreen.main, mac.letsVideoGrow != true else {
+            lastTry = nil
+            return CGSize(width: long, height: short)
+        }
+        // That Mac also keeps its display between connections. One made for a smaller screen
+        // cannot take the open size, and the Mac gives up before any video, again and again. So
+        // after a try with no video the next goes the other way, and one that worked is kept for
+        // a day, by when the Mac may have started afresh.
+        let refusedKey = "WiredPad.openSizeRefused." + mac.macID
+        let defaults = UserDefaults.standard
+        if let lastTry, lastTry.macID == mac.macID, !lastTry.sawVideo {
+            defaults.set(lastTry.openSize ? Date() : nil, forKey: refusedKey)
+        }
+        let refused = defaults.object(forKey: refusedKey) as? Date
+        let openSize = refused.map { Date().timeIntervalSince($0) > 24 * 60 * 60 } ?? true
+        lastTry = (mac.macID, openSize, false)
+        guard openSize else { return CGSize(width: long, height: short) }
+        let limit = CGFloat(DisplaySize.limit)
+        return CGSize(width: min(limit, long * 2), height: min(limit, short * 2))
+    }
+
+    private func beginSession(_ session: WireSession, with mac: LinkHello) {
         canvas?.resetVideo()
         connected = true
         status = L10n.tr("ipad.status.connected")
@@ -613,8 +923,8 @@ final class PadSession: ObservableObject {
         captureStopped = false
         pairingServer?.answer(false)
         updatePairingListener()
-        let screen = UIScreen.main.nativeBounds
-        let logicalScreen = UIScreen.main.bounds
+        let pixels = startingSize(for: mac)
+        let logicalScreen = screen.bounds
         var codecs: [String] = []
         if VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) { codecs.append("hevc") }
         if VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) { codecs.append("h264") }
@@ -624,21 +934,20 @@ final class PadSession: ObservableObject {
             return
         }
         // Even sizes, as the Mac requires, rounded like the canvas sizes; an iPhone's are odd.
-        let hello = DisplayHello(width: Int(max(screen.width, screen.height)) / 4 * 4,
-                                 height: Int(min(screen.width, screen.height)) / 4 * 4,
+        let hello = DisplayHello(width: Int(pixels.width) / 4 * 4, height: Int(pixels.height) / 4 * 4,
                                  logicalWidth: Int(max(logicalScreen.width, logicalScreen.height)),
                                  logicalHeight: Int(min(logicalScreen.width, logicalScreen.height)),
                                  protocolVersion: Wire.version,
                                  hardwareDecoders: codecs,
-                                 maximumFramesPerSecond: UIScreen.main.maximumFramesPerSecond,
+                                 maximumFramesPerSecond: screen.maximumFramesPerSecond,
                                  pixelsPerInch: Self.screenPixelsPerInch(),
-                                 edrHeadroom: Double(UIScreen.main.potentialEDRHeadroom),
-                                 wideColor: UIScreen.main.traitCollection.displayGamut == .P3,
+                                 edrHeadroom: Double(screen.potentialEDRHeadroom),
+                                 wideColor: screen.traitCollection.displayGamut == .P3,
                                  deviceKind: UIDevice.current.userInterfaceIdiom == .phone ? "iPhone" : "iPad",
-                                 biometry: Self.biometry())
+                                 biometry: Self.biometry(), showsDeck: true, playsSound: true, playsSoundFrames: true, folds: folds)
         if let payload = try? JSONEncoder().encode(hello) { session.send(.hello, payload) }
         brightnessObservation = NotificationCenter.default.addObserver(
-            forName: UIScreen.brightnessDidChangeNotification, object: UIScreen.main, queue: .main
+            forName: UIScreen.brightnessDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.sendBrightnessState() }
         sendBrightnessState()
         startBatteryReporting()
@@ -657,6 +966,8 @@ final class PadSession: ObservableObject {
         route = status
         linklessEnd?.cancel()
         linklessEnd = nil
+        // Lost, the Mac tries every nearby path at once. Give those a moment.
+        updateCalls(after: 0.7)
         guard !status.usb, !status.wifi, session != nil else { return }
         let work = DispatchWorkItem { [weak self] in self?.endSession(status: L10n.tr("ipad.status.disconnected")) }
         linklessEnd = work
@@ -678,6 +989,10 @@ final class PadSession: ObservableObject {
         brightnessObservation = nil
         stopBatteryReporting()
         captureStopped = false
+        deck = nil
+        if isSoundOutput { stopSharingVolume() }
+        isSoundOutput = false
+        soundPlayer.stop()
         if connected {
             connected = false
             stopVolumeForwarding()
@@ -687,6 +1002,7 @@ final class PadSession: ObservableObject {
         macWantsPeerToPeer = false
         updatePeerToPeer()
         updatePairingListener()
+        updateCalls(after: 2)
     }
 
     private func scheduleListenerRestart() {
@@ -711,6 +1027,10 @@ final class PadSession: ObservableObject {
         }
     }
 
+    /// How many points of this screen a finger crosses in an inch.
+    static let pointsPerInch = UIDevice.current.userInterfaceIdiom == .phone
+        ? 460.0 / 3 : Double(screenPixelsPerInch()) / UIScreen.main.scale
+
     private static func screenPixelsPerInch() -> Int {
         var machine = utsname()
         uname(&machine)
@@ -723,8 +1043,101 @@ final class PadSession: ObservableObject {
         return 264
     }
 
+    private func setSoundOutput(_ chosen: Bool) {
+        if chosen, isSoundOutput {
+            // The Mac made its output anew, which may have a volume now or no longer have one.
+            forgetMacVolume()
+            sendVolume(AVAudioSession.sharedInstance().outputVolume)
+        } else if chosen {
+            stopVolumeForwarding()
+            isSoundOutput = true
+            soundPlayer.setChosen(true)
+            startSharingVolume()
+        } else if isSoundOutput {
+            stopSharingVolume()
+            isSoundOutput = false
+            soundPlayer.setChosen(false)
+            startVolumeForwarding()
+        }
+    }
+
+    /// Keeps this iPad's volume and the one the Mac shows for it the same.
+    private func startSharingVolume() {
+        makeVolumeView()
+        forgetMacVolume()
+        let audio = AVAudioSession.sharedInstance()
+        // What stopVolumeForwarding() has just put back may take a moment.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.isSoundOutput, self.volumeObservation == nil else { return }
+            self.sendVolume(audio.outputVolume)
+            self.volumeObservation = audio.observe(\.outputVolume, options: [.new]) { [weak self] _, change in
+                guard let level = change.newValue else { return }
+                DispatchQueue.main.async { self?.volumeChanged(to: level) }
+            }
+        }
+    }
+
+    private func stopSharingVolume() {
+        volumeObservation = nil
+        forgetMacVolume()
+        volumeView?.removeFromSuperview()
+        volumeView = nil
+    }
+
+    /// Until the Mac answers with a volume of its own, the buttons are for this speaker, as usual.
+    private func forgetMacVolume() {
+        volumeAnswer?.cancel()
+        macHasVolume = false
+        // Shown, the view would keep iPadOS from showing the volume when a button is pressed.
+        volumeView?.isHidden = true
+    }
+
+    private func volumeChanged(to level: Float) {
+        guard isSoundOutput else { return }
+        let change = level - sharedVolume
+        // The iPad may round what the Mac asked for, which is not a change of its own.
+        let justSet = ProcessInfo.processInfo.systemUptime - sharedVolumeSetAt < 0.5
+        guard abs(change) > (justSet ? 0.035 : 0.001) else {
+            sharedVolume = level
+            return
+        }
+        // Control Center's slider moves it while the app is inactive.
+        guard macHasVolume, UIApplication.shared.applicationState == .active else { return sendVolume(level) }
+        // The buttons are the Mac's volume keys, as with any other output. Held down, they move
+        // the volume by several of the Mac's sixteenths at a time.
+        sharedVolume = level
+        for _ in 0..<max(1, Int((abs(change) * 16).rounded())) { sendVolumeStep(change > 0 ? 1 : -1) }
+        // The Mac answers with the volume it has then. If it does not, it gets this one.
+        volumeAnswer?.cancel()
+        let answer = DispatchWorkItem { [weak self] in
+            guard let self, self.isSoundOutput else { return }
+            self.sendVolume(AVAudioSession.sharedInstance().outputVolume)
+        }
+        volumeAnswer = answer
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: answer)
+    }
+
+    private func sendVolume(_ level: Float) {
+        sharedVolume = level
+        guard let session, connected, let data = try? JSONEncoder().encode(SoundVolume(level: level)) else { return }
+        session.send(.soundVolume, data)
+    }
+
+    /// The volume the Mac has for this iPad.
+    private func takeVolume(_ volume: SoundVolume) {
+        volumeAnswer?.cancel()
+        soundPlayer.setMuted(volume.muted)
+        // The Mac shows the changes, so the iPad need not.
+        macHasVolume = true
+        volumeView?.isHidden = false
+        guard abs(volume.level - sharedVolume) > 0.001 else { return }
+        sharedVolume = volume.level
+        sharedVolumeSetAt = ProcessInfo.processInfo.systemUptime
+        setIPadVolume(volume.level)
+    }
+
     private func startVolumeForwarding() {
-        guard connected, UIApplication.shared.applicationState == .active,
+        guard connected, !isSoundOutput, UIApplication.shared.applicationState == .active,
               volumeObservation == nil else { return }
         let audio = AVAudioSession.sharedInstance()
         do {
@@ -738,15 +1151,7 @@ final class PadSession: ObservableObject {
         originalVolume = audio.outputVolume
         volumeBaseline = min(0.9, max(0.1, audio.outputVolume))
         volumeReady = false
-        let view = MPVolumeView(frame: CGRect(x: -100, y: -100, width: 100, height: 20))
-        if let window = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene })
-            .flatMap(\.windows)
-            .first(where: { $0.isKeyWindow }) {
-            window.addSubview(view)
-        }
-        volumeView = view
-        view.layoutIfNeeded()
+        makeVolumeView()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.volumeView?.layoutIfNeeded()
@@ -774,7 +1179,21 @@ final class PadSession: ObservableObject {
         }
     }
 
+    /// Its slider is the only way an app can set the volume.
+    private func makeVolumeView() {
+        let view = MPVolumeView(frame: CGRect(x: -100, y: -100, width: 100, height: 20))
+        if let window = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows)
+            .first(where: { $0.isKeyWindow }) {
+            window.addSubview(view)
+        }
+        volumeView = view
+        view.layoutIfNeeded()
+    }
+
     private func stopVolumeForwarding() {
+        guard !isSoundOutput else { return }
         volumeObservation = nil
         volumeReady = false
         if let originalVolume { setIPadVolume(originalVolume) }
@@ -810,17 +1229,19 @@ final class PadSession: ObservableObject {
         case .background:
             needsFreshConnection = true
             stopVolumeForwarding()
+            caller.stop()
         case .inactive:
             stopVolumeForwarding()
         case .active:
             if needsFreshConnection {
                 needsFreshConnection = false
-                endSession(status: L10n.tr("ipad.status.waiting"))
+                endSession(status: waitingStatus)
                 stopListeners()
                 sessionQueue.async { [weak self] in self?.decoder.reset() }
                 scheduleListenerRestart()
             } else {
                 startVolumeForwarding()
+                updateCalls(after: 2)
             }
         @unknown default: break
         }
@@ -834,7 +1255,7 @@ final class PadSession: ObservableObject {
 
     private func sendBrightnessState() {
         guard let session, connected,
-              let data = try? JSONEncoder().encode(BrightnessLevel(value: Double(UIScreen.main.brightness))) else { return }
+              let data = try? JSONEncoder().encode(BrightnessLevel(value: Double(screen.brightness))) else { return }
         session.send(.brightnessState, data)
     }
 
@@ -914,15 +1335,43 @@ final class PadSession: ObservableObject {
                   request.value.isFinite, (0...1).contains(request.value) {
             DispatchQueue.main.async {
                 guard self.session === session, self.connected else { return }
-                UIScreen.main.brightness = CGFloat(request.value)
+                self.screen.brightness = CGFloat(request.value)
                 self.sendBrightnessState()
+            }
+        } else if type == WireType.deck.rawValue,
+                  let deck = try? JSONDecoder().decode(Deck.self, from: data) {
+            DispatchQueue.main.async {
+                guard self.session === session, self.connected else { return }
+                self.deck = deck
             }
         } else if type == WireType.capture.rawValue, let flag = data.first {
             DispatchQueue.main.async { self.captureStopped = flag == 0 }
+        } else if type == WireType.sound.rawValue {
+            soundPlayer.play(data)
+        } else if type == WireType.soundFrames.rawValue {
+            soundPlayer.play(frames: data)
+        } else if type == WireType.soundOutput.rawValue, let flag = data.first {
+            DispatchQueue.main.async {
+                guard self.session === session, self.connected else { return }
+                self.setSoundOutput(flag == 1)
+            }
+        } else if type == WireType.soundVolume.rawValue,
+                  let volume = try? JSONDecoder().decode(SoundVolume.self, from: data), (0...1).contains(volume.level) {
+            DispatchQueue.main.async {
+                guard self.session === session, self.connected, self.isSoundOutput else { return }
+                self.takeVolume(volume)
+            }
         } else if type == WireType.peerToPeer.rawValue, let flag = data.first {
             DispatchQueue.main.async {
                 self.macWantsPeerToPeer = flag == 1
                 self.updatePeerToPeer()
+            }
+        } else if type == WireType.reach.rawValue,
+                  let reach = try? JSONDecoder().decode(MacReach.self, from: data) {
+            DispatchQueue.main.async {
+                guard self.session === session, let macID = self.sessionMacID,
+                      self.pairing.key(for: macID) != nil else { return }
+                MacAddresses.all[macID, default: MacAddresses()].given = reach
             }
         } else if type == WireType.keySetup.rawValue {
             DispatchQueue.main.async { self.setUpKeys(for: session) }
@@ -1006,6 +1455,16 @@ final class PadSession: ObservableObject {
         session.send(.penDoubleTap, Data())
     }
 
+    func sendKeys(_ keys: HeldKeys) {
+        guard let session, connected, let data = try? JSONEncoder().encode(keys) else { return }
+        session.send(.heldKeys, data)
+    }
+
+    func sendTrackpad(_ event: TrackpadEvent) {
+        guard let session, connected, let data = try? JSONEncoder().encode(event) else { return }
+        session.send(.trackpad, data)
+    }
+
     private var sentSize: DisplaySize?
     private var pendingResize: DispatchWorkItem?
 
@@ -1013,7 +1472,7 @@ final class PadSession: ObservableObject {
     /// resize passes through sizes on its way.
     fileprivate func canvasResized(_ points: CGSize) {
         guard points.width >= 120, points.height >= 120 else { return }
-        let scale = UIScreen.main.nativeScale
+        let scale = screen.nativeScale
         // HiDPI needs exactly twice the points in pixels, so keep both even.
         func pixels(_ value: CGFloat) -> Int { max(4, Int(value * scale) / 4 * 4) }
         let width = pixels(points.width), height = pixels(points.height)
@@ -1035,8 +1494,9 @@ final class PadSession: ObservableObject {
         let report = VideoTelemetry(side: "ipad", frames: decodedFrames,
                                     droppedFrames: droppedFrames + max(0, decodedFrames - displayedFrames - droppedFrames),
                                     averageProcessingMS: decodedFrames > 0 ? totalDecodeMS / Double(decodedFrames) : 0,
-                                    queuedBytes: 0, bitRate: 0)
-        let path = route.usb ? (route.wifi ? "USB+Wi-Fi" : "USB") : (route.wifi ? "Wi-Fi" : "-")
+                                    queuedBytes: 0, bitRate: 0, sound: soundPlayer.report)
+        let path = route.primaryRank == NetworkPath.remote.rank ? "Remote"
+            : route.usb ? (route.wifi ? "USB+Wi-Fi" : "USB") : (route.wifi ? "Wi-Fi" : "-")
         videoStatus = L10n.tr("ipad.telemetry.video", decodedFrames, report.averageProcessingMS,
                               displayedFrames, report.droppedFrames, macVideoStatus) + " / " + path
         if let data = try? JSONEncoder().encode(report) { session.send(.telemetry, data) }
@@ -1076,6 +1536,14 @@ private final class TouchCanvas: UIView {
     private var fingers: [ObjectIdentifier: (Int, CGPoint)] = [:]
     private var penHovering = false
     private var penTouching = false
+    /// The size of the last frame, whose shape the layer keeps.
+    private var pictureSize = CGSize.zero
+
+    /// Where the Mac's screen is seen: all of the view, unless the Mac has not made its screen
+    /// this shape. Then there are black bars beside it.
+    private var picture: CGRect {
+        pictureSize == .zero ? bounds : AVMakeRect(aspectRatio: pictureSize, insideRect: bounds)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1125,25 +1593,42 @@ private final class TouchCanvas: UIView {
             attachments.first?[kCMSampleAttachmentKey_DisplayImmediately] = true
         }
         videoLayer.enqueue(sample)
+        pictureSize = CMVideoFormatDescriptionGetPresentationDimensions(description, usePixelAspectRatio: true,
+                                                                        useCleanAperture: true)
         return true
     }
 
     func resetVideo() {
         videoLayer.flushAndRemoveImage()
+        pictureSize = .zero
+    }
+
+    /// Whether a touch is on the Mac's screen rather than in a black bar. Sizes are rounded for
+    /// the video, so the picture can end just short of the edge.
+    private func isOnPicture(_ location: CGPoint) -> Bool {
+        picture.insetBy(dx: -4, dy: -4).contains(location)
+    }
+
+    /// The place on the Mac's screen, from 0 to 1. A finger that slides off it stays at its edge.
+    private func place(_ location: CGPoint) -> CGPoint {
+        let picture = picture
+        return CGPoint(x: max(0, min(1, (location.x - picture.minX) / max(1, picture.width))),
+                       y: max(0, min(1, (location.y - picture.minY) / max(1, picture.height))))
     }
 
     private func penSample(at location: CGPoint, pressure: Double, altitude: CGFloat, azimuth: CGFloat,
                            roll: CGFloat?, touching: Bool, inRange: Bool) -> PenSample {
-        PenSample(x: max(0, min(1, location.x / max(1, bounds.width))),
-                  y: max(0, min(1, location.y / max(1, bounds.height))),
-                  pressure: pressure, altitude: Double(altitude) * 180 / .pi,
-                  azimuth: Double(azimuth) * 180 / .pi, touching: touching, inRange: inRange,
-                  roll: roll.map { Double($0) * 180 / .pi })
+        let place = place(location)
+        return PenSample(x: place.x, y: place.y,
+                         pressure: pressure, altitude: Double(altitude) * 180 / .pi,
+                         azimuth: Double(azimuth) * 180 / .pi, touching: touching, inRange: inRange,
+                         roll: roll.map { Double($0) * 180 / .pi })
     }
 
     /// Sends the Pencil's samples since the last event, so fast strokes keep their shape.
     private func pen(_ touches: Set<UITouch>, with event: UIEvent?, ended: Bool) {
-        guard let touch = touches.first(where: { $0.type == .pencil }) else { return }
+        guard let touch = touches.first(where: { $0.type == .pencil }),
+              penTouching || isOnPicture(touch.preciseLocation(in: self)) else { return }
         penTouching = !ended
         let moves = ended ? [touch] : (event?.coalescedTouches(for: touch) ?? [touch])
         let samples = moves.map { move in
@@ -1162,6 +1647,7 @@ private final class TouchCanvas: UIView {
         // Touching ends the hover; the touch itself carries the Pencil until it lifts.
         guard !penTouching else { penHovering = false; return }
         let inRange = (recognizer.state == .began || recognizer.state == .changed) && recognizer.zOffset > 0
+            && isOnPicture(recognizer.location(in: self))
         guard inRange || penHovering else { return }
         penHovering = inRange
         onPen?([penSample(at: recognizer.location(in: self), pressure: 0,
@@ -1176,15 +1662,15 @@ private final class TouchCanvas: UIView {
         for touch in touches {
             let key = ObjectIdentifier(touch)
             if ended { fingers.removeValue(forKey: key); continue }
+            // One that began in a black bar counts from where it reaches the Mac's screen.
+            guard fingers[key] != nil || isOnPicture(touch.location(in: self)) else { continue }
             let id = fingers[key]?.0 ?? (0..<10).first(where: { n in !fingers.values.contains(where: { $0.0 == n }) })
             guard let id else { continue }
             fingers[key] = (id, touch.location(in: self))
         }
         let points = fingers.values.map { id, location in
-            TouchPoint(id: id,
-                       x: max(0, min(1, location.x / max(1, bounds.width))),
-                       y: max(0, min(1, location.y / max(1, bounds.height))),
-                       down: true)
+            let place = place(location)
+            return TouchPoint(id: id, x: place.x, y: place.y, down: true)
         }
         onTouches?(points)
     }

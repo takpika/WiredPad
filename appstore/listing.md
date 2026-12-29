@@ -1,6 +1,6 @@
-# App Store 掲載情報の案（iPad・iPhone 版 0.1）
+# App Store 掲載情報の案（iPad・iPhone 版）
 
-App Store Connect に登録済み。審査には未提出。画像は `shots/`（作る: render.py、上げる: upload.py）。
+0.1 は公開済み。説明・キーワード・画像は 0.1 と 0.2 で同じ。画像は `shots/`（作る: render.py、上げる: upload.py）。
 
 ## 日本語
 
@@ -31,6 +31,16 @@ WiredPadは、iPadやiPhoneをMacのタッチディスプレイとして使え�
 https://github.com/takpika/WiredPad/releases/latest
 
 このアプリだけでは使えません。データの収集は行いません。
+
+**新機能（0.2）**
+
+・別のネットワークからもMacに接続（一度ペアリングすれば、VPNなどでMacに届く場所から自動でつながります）
+・Macの画面の下に、キーボードとトラックパッドを表示
+・iPadやiPhoneを、Macの音の出力先に
+・iPhone Duoを半分開いて立てると、上にMacの画面、下にキーボードとトラックパッド
+・Wi‑Fiでの画質を改善
+
+新しい機能を使うには、Mac用のWiredPadも0.2に更新してください。
 
 **キーワード**: 外部ディスプレイ,サブディスプレイ,2画面,デュアルモニター,液タブ,ペン,USB,マルチタッチ,画面拡張,モニター
 
@@ -63,6 +73,16 @@ https://github.com/takpika/WiredPad/releases/latest
 
 This app does not work on its own. It collects no data.
 
+**What's New (0.2)**
+
+- Connects to your Mac from other networks. Once paired, it does so by itself wherever it can reach the Mac, such as over a VPN
+- A keyboard and trackpad below the Mac's screen
+- Your iPad or iPhone as the Mac's sound output
+- iPhone Duo, half open: the Mac's screen above, keyboard and trackpad below
+- Sharper picture over Wi-Fi
+
+For the new features, update WiredPad for Mac to 0.2 as well.
+
 **Keywords**: second display,external monitor,extend,multitouch,pencil,tablet,usb,screen,dual,drawing
 
 ## 共通
@@ -84,6 +104,11 @@ To test:
 2. Follow the first-run setup. Allow Screen Recording, and allow the touch driver in System Settings when asked.
 3. Open WiredPad on the iPad or iPhone, connect it to the Mac with a USB cable and tap Trust. The Mac's display appears on it by itself.
 4. Touch, scroll and pinch in any Mac app on that display.
+
+New in 0.2 (all with WiredPad for Mac 0.2 from the same page):
+- Keyboard and trackpad: while the device is connected, click WiredPad in the Mac's menu bar and choose Keyboard and Trackpad. They appear below the Mac's screen.
+- Sound: choose the device in the Mac's sound output list. The Mac's sound then plays from it. The app does not use the microphone.
+- Other networks: after pairing once, the app connects to the Mac by itself when it can reach it from another network, for example over a VPN. It uses no server of ours.
 
 No account is needed.
 

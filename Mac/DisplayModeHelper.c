@@ -17,6 +17,12 @@ int main(int argc, char **argv) {
     CFDictionaryRef options = CFDictionaryCreate(NULL, (const void **)&key, (const void **)&value,
                                                  1, &kCFTypeDictionaryKeyCallBacks,
                                                  &kCFTypeDictionaryValueCallBacks);
+    // While it mirrors another display, macOS gives it a resolution to go with that one's. With
+    // any other, macOS would not mirror again when the display is gone and comes back.
+    if (CGDisplayMirrorsDisplay(display) != kCGNullDirectDisplay) {
+        printf("mirror\n");
+        return 0;
+    }
     for (int attempt = 0; attempt < 30; ++attempt) {
         CFArrayRef modes = CGDisplayCopyAllDisplayModes(display, options);
         if (modes) {
@@ -33,11 +39,13 @@ int main(int argc, char **argv) {
                     CGDisplayConfigRef config = NULL;
                     if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) continue;
                     CGError configured = CGConfigureDisplayWithDisplayMode(config, display, mode, NULL);
+                    // For good, as in System Settings: macOS then has the mirroring and the
+                    // arrangement at this size, for when the display is gone and comes back.
                     CGError completed = configured == kCGErrorSuccess
-                        ? CGCompleteDisplayConfiguration(config, kCGConfigureForSession)
+                        ? CGCompleteDisplayConfiguration(config, kCGConfigurePermanently)
                         : CGCancelDisplayConfiguration(config);
                     if (configured == kCGErrorSuccess && completed == kCGErrorSuccess) {
-                        printf("%s\n", hidpi ? "hidpi" : "native");
+                        printf("%s\n", CGDisplayModeGetWidth(mode) < width ? "hidpi" : "native");
                         CFRelease(modes);
                         CFRelease(options);
                         return 0;
