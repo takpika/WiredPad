@@ -1,6 +1,6 @@
 # App Store 掲載情報の案（iPad・iPhone 版）
 
-説明・キーワードは 0.1 と 0.2 で同じ。0.2 で、キーボードとトラックパッドの画像を各機種の2枚目に足した。画像は `shots/`（作る: render.py、上げる: upload.py）。
+キーワードは 0.1 と 0.2 で同じ。0.2 で、説明に新機能の4行（キーボード、iPhone Duo、音、別のネットワーク）を足し、キーボードとトラックパッドの画像を各機種の2枚目に足した。画像は `shots/`（作る: render.py、上げる: upload.py）。
 
 ## 日本語
 
@@ -17,12 +17,16 @@ WiredPadは、iPadやiPhoneをMacのタッチディスプレイとして使え�
 ・Macのアプリを、マウスの代わりではなく本物のマルチタッチで操作（最大10本の指）
 ・Apple Pencilでの書き込み（iPadとiPhone Duo）
 ・端末の向きに合わせて、縦でも横でも画面いっぱいに表示
+・Macの画面の下に、キーボードとトラックパッドを表示
+・iPhone Duoを半分開いて立てると、上にMacの画面、下にキーボードとトラックパッド
+・Macの音を端末から再生
 ・端末の音量ボタンでMacの音量を調整
 ・SSHとsudoを、手元のTouch IDやFace IDで承認
 
 ■ 接続
 ・USBケーブルでつなぐだけで自動的に接続
 ・Wi‑Fiでも接続でき、ケーブルを抜いてもそのまま継続
+・一度ペアリングすれば、VPNなどでMacに届く別のネットワークからも自動的に接続
 ・Wi‑Fiの通信は、ペアリングしたMacとの間で暗号化
 
 ■ 必要なもの
@@ -58,12 +62,16 @@ WHAT IT DOES
 - Real multi-touch in Mac apps, up to ten fingers, not mouse clicks
 - Write and draw with Apple Pencil on iPad and iPhone Duo
 - Fills the screen in portrait or landscape
+- A keyboard and trackpad below the Mac's screen
+- iPhone Duo, half open: the Mac's screen above, keyboard and trackpad below
+- Plays the Mac's sound on the device
 - Change the Mac's volume with the device's volume buttons
 - Approve SSH and sudo with Touch ID or Face ID on the device
 
 CONNECTING
 - Plug in a USB cable and it connects by itself
 - Works over Wi-Fi too, and carries on when you unplug the cable
+- Once paired, connects by itself from other networks that can reach the Mac, such as over a VPN
 - Wi-Fi traffic is encrypted between your device and the Mac you paired
 
 WHAT YOU NEED
