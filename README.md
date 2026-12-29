@@ -4,7 +4,15 @@
 
 <p align="center"><b>English</b> | <a href="README.ja.md">日本語</a></p>
 
-WiredPad lets you use an iPad as a touch screen for macOS 27. macOS 27 can deliver direct touches from a touch screen to AppKit apps, and WiredPad turns an iPad, connected by USB or Wi‑Fi, into that touch screen. Your fingers on the iPad reach Mac apps as native multi-touch, up to ten contacts at once, not as mouse clicks.
+<p align="center"><a href="https://apps.apple.com/app/wiredpad/id6852442142"><img src="https://tools.applemediaservices.com/api/badges/download-on-the-app-store/black/en-us?size=250x83" height="54" alt="Download on the App Store"></a></p>
+
+<p align="center"><a href="https://github.com/takpika/WiredPad/releases/latest"><b>Download WiredPad for Mac</b></a><br>You need both: the app on the iPad or iPhone, and the free app on the Mac.</p>
+
+WiredPad lets you use an iPad or iPhone as a touch screen for macOS 27. macOS 27 can deliver direct touches from a touch screen to AppKit apps, and WiredPad turns an iPad, connected by USB or Wi‑Fi, into that touch screen. Your fingers on the iPad reach Mac apps as native multi-touch, up to ten contacts at once, not as mouse clicks.
+
+It can also show a [keyboard and trackpad](#keyboard-and-trackpad) under the Mac's screen, play the [Mac's sound](#sound), and connect from another network once paired. Below, “iPad” means an iPhone as well, unless one of them is named on purpose.
+
+<p align="center"><img src="docs/images/en-touch.jpg" width="800" alt="An iPad showing a Mac's screen, with two fingers turning a photo"></p>
 
 To make that possible, WiredPad creates a virtual Mac display at the iPad's native resolution and streams it to the iPad with hardware HEVC or H.264. The display follows the iPad: turn it to portrait, or resize the app's window, and the Mac display takes the new size. A HIDDriverKit extension sends the iPad's touches back as a digitizer attached to that display. The iPad's volume buttons also work as Mac volume keys.
 
@@ -14,7 +22,7 @@ Get the Mac app from [Releases](https://github.com/takpika/WiredPad/releases/lat
 
 The iPad and iPhone app is on the [App Store](https://apps.apple.com/app/wiredpad/id6852442142). The two apps need not have the same version, but new features need the new version on both sides.
 
-The display and native touch path has been verified on one macOS 27.2 Mac with an eighth-generation iPad running iPadOS 26. Other Macs, iPads, OS versions, and audio devices have not been tested.
+It has been run on one Mac, with macOS 27.2 and the 27.4 beta, and an iPad (8th generation) with iPadOS 26. A real iPhone has only been connected briefly and sent the picture; touch and the rest have not been checked there. Other devices and OS versions have not been tested.
 
 ## What works
 
@@ -31,6 +39,11 @@ The display and native touch path has been verified on one macOS 27.2 Mac with a
 
 ## Keyboard and trackpad
 
+<p align="center">
+  <img src="docs/images/en-keyboard.jpg" width="49%" alt="An iPad held upright: the Mac's screen above, a keyboard and trackpad below">
+  <img src="docs/images/en-laptop.jpg" width="49%" alt="iPhone Duo half open like a laptop, with the Mac's screen above the fold and the keyboard below">
+</p>
+
 While an iPad is connected, **Keyboard and Trackpad** in the Mac's menu bar menu shows a keyboard, a trackpad, or both under the Mac's screen, as on a laptop. The virtual display shrinks to the space above them, and nothing is added to the iPad's screen while they are hidden.
 
 - The keyboard has the shape (ANSI, ISO, or JIS) of the one you last typed on when the iPad connected, and its keys show what the Mac's current layout types. Shortcuts, input methods, and key repeat are the Mac's own.
@@ -39,7 +52,7 @@ While an iPad is connected, **Keyboard and Trackpad** in the Mac's menu bar menu
 - An iPhone Duo standing half open like a laptop shows the Mac's screen above the fold and the keyboard and trackpad below it, even while they are hidden in the menu. Open it flat or close it, and it goes back to what the menu says. Held half open like a book, it puts the keyboard and trackpad, if they are on, beside the Mac's screen. Neither the screen nor the keys cross the fold.
 - macOS has no sharp 2x mode for a very low screen, so with the keyboard on a closed iPhone Duo or an iPhone on its side, the Mac's text gets small.
 
-This has been run on an iPad (8th generation) with macOS 27.4 beta, and with a simulated iPad and macOS 27.3.1 in a virtual machine. iPhone Duo has been run in the simulator only, and its display sizes in the virtual machine. It has not been tried on a real iPhone yet.
+This has been run on an iPad (8th generation) with macOS 27.4 beta, and with a simulated iPad and macOS 27.3.1 in a virtual machine. iPhone Duo has been run in the simulator only, and its display sizes in the virtual machine. On a real iPhone, the keyboard and trackpad have not been checked.
 
 ## Sound
 

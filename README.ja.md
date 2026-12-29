@@ -4,7 +4,15 @@
 
 <p align="center"><a href="README.md">English</a> | <b>日本語</b></p>
 
-WiredPadは、iPadをmacOS 27のタッチスクリーンとして使うためのアプリです。macOS 27はタッチスクリーンからの直接タッチをAppKitアプリへ届けられます。WiredPadはUSBまたはWi‑FiでつないだiPadを、そのタッチスクリーンにします。iPadに触れた指は、マウスのクリックではなく、最大10点のネイティブなマルチタッチとしてMacのアプリに届きます。
+<p align="center"><a href="https://apps.apple.com/app/wiredpad/id6852442142"><img src="https://tools.applemediaservices.com/api/badges/download-on-the-app-store/black/ja-jp?size=250x83" height="54" alt="App Storeからダウンロード"></a></p>
+
+<p align="center"><a href="https://github.com/takpika/WiredPad/releases/latest"><b>Mac用のWiredPadをダウンロード</b></a><br>iPad・iPhoneのアプリと、Mac用の無料アプリの両方が必要です。</p>
+
+WiredPadは、iPadやiPhoneをmacOS 27のタッチスクリーンとして使うためのアプリです。macOS 27はタッチスクリーンからの直接タッチをAppKitアプリへ届けられます。WiredPadはUSBまたはWi‑FiでつないだiPadを、そのタッチスクリーンにします。iPadに触れた指は、マウスのクリックではなく、最大10点のネイティブなマルチタッチとしてMacのアプリに届きます。
+
+Macの画面の下に[キーボードとトラックパッド](#キーボードとトラックパッド)を出すことも、[Macの音](#音)を鳴らすこともできます。一度ペアリングすれば、別のネットワークからもつながります。以下、特に区別しないかぎり、「iPad」にはiPhoneも含みます。
+
+<p align="center"><img src="docs/images/ja-touch.jpg" width="800" alt="Macの画面を映したiPad。2本の指で写真を回している"></p>
 
 そのために、iPadの実解像度に合わせた仮想ディスプレイをMacに作り、HEVCまたはH.264のハードウェア処理でiPadへ映像を送ります。iPadを縦向きにしたりアプリのウィンドウの大きさを変えたりすると、Mac側の画面もその大きさに変わります。iPadのタッチは、HIDDriverKit拡張がその画面に結び付いたデジタイザとしてMacへ返します。iPad本体の音量ボタンもMacの音量キーとして使えます。
 
@@ -14,7 +22,7 @@ Mac版は[Releases](https://github.com/takpika/WiredPad/releases/latest)から�
 
 iPad・iPhone版は[App Store](https://apps.apple.com/app/wiredpad/id6852442142)から入れられます。MacとiPadの版が違っていてもつながりますが、新しい機能を使うには両方を新しくしてください。
 
-macOS 27.2のMacとiPadOS 26を搭載した第8世代iPadで動作を確認しました。他の機種やOSでは未検証です。
+1台のMac（macOS 27.2と27.4 beta）と、iPadOS 26を搭載した第8世代iPadで動作を確認しました。実機のiPhoneは、短い時間つないで映像を送っただけで、タッチなどは確認していません。ほかの機種やOSでは未検証です。
 
 ## 動作確認済みの機能
 
@@ -31,6 +39,11 @@ macOS 27.2のMacとiPadOS 26を搭載した第8世代iPadで動作を確認し�
 
 ## キーボードとトラックパッド
 
+<p align="center">
+  <img src="docs/images/ja-keyboard.jpg" width="49%" alt="縦に持ったiPad。上にMacの画面、下にキーボードとトラックパッド">
+  <img src="docs/images/ja-laptop.jpg" width="49%" alt="ノートパソコンのように半分開いたiPhone Duo。折り目の上にMacの画面、下にキーボード">
+</p>
+
 iPadの接続中にMacのメニューバーの「キーボードとトラックパッド」を選ぶと、ノートパソコンのように、Macの画面の下にキーボードとトラックパッドを出せます。片方だけでも出せます。仮想ディスプレイはその上の空きに合わせて縮みます。表示しないときは、iPadの画面には何も足しません。
 
 - キーボードの形（ANSI・ISO・JIS）は、iPadをつないだ時点で最後に打ったキーボードに合わせます。キーには、Macで今選んでいる配列で打てる文字を表示します。ショートカット、日本語入力、キーリピートはMac本来の動作です。
@@ -39,7 +52,7 @@ iPadの接続中にMacのメニューバーの「キーボードとトラック�
 - iPhone Duoをノートパソコンのように半分開いて立てると、折り目の上にMacの画面、下にキーボードとトラックパッドが出ます。メニューで隠していても出ます。全部開くか閉じると、メニューで選んだ表示に戻ります。本のように半分開いたときは、メニューでキーボードやトラックパッドを出していれば、折り目の左にMacの画面、右にキーボードとトラックパッドが並びます。画面もキーも折り目をまたぎません。
 - 高さがとても低い画面には、macOSがくっきりした2倍表示を用意しません。閉じたiPhone Duoや横向きのiPhoneでキーボードを出すと、Macの文字は小さくなります。
 
-iPad（第8世代）とmacOS 27.4 beta、シミュレーターのiPadと仮想マシンのmacOS 27.3.1の、2つの組み合わせで動かしました。iPhone Duoは、表示をシミュレーターで、画面の大きさの切り替えを仮想マシンで確かめただけです。実機のiPhoneではまだ確認していません。
+iPad（第8世代）とmacOS 27.4 beta、シミュレーターのiPadと仮想マシンのmacOS 27.3.1の、2つの組み合わせで動かしました。iPhone Duoは、表示をシミュレーターで、画面の大きさの切り替えを仮想マシンで確かめただけです。実機のiPhoneでは、キーボードとトラックパッドを確認していません。
 
 ## 音
 
