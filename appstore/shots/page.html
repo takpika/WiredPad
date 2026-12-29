@@ -9,10 +9,24 @@ h1 b{color:#0a6cff;font-weight:700}
 .brand img{width:76px;height:76px}
 .phone .brand{left:96px;right:auto;top:96px;font-size:46px;gap:18px}.phone .brand img{width:64px;height:64px}
 .phone .kicker{left:96px;top:216px;font-size:50px}.phone h1{left:92px;top:292px;font-size:var(--h1,124px)}
+/* Beside an upright device: the words go to the left of it. */
+.side .brand{left:150px;right:auto}.side .kicker{top:calc(760px + var(--drop,0px));line-height:1.45}.side h1{top:calc(950px + var(--drop,0px))}
 /* Every size inside a device is a share of its screen width, var(--w). */
 .dev{position:absolute;left:var(--x);top:var(--y);width:calc(var(--w)*(1 + 2*var(--b)));padding:calc(var(--w)*var(--b));background:#0c0d0f;border-radius:calc(var(--w)*(var(--r) + var(--b)));box-shadow:0 0 0 calc(var(--w)*var(--rim)) #3a3d43,0 calc(var(--w)*.03) calc(var(--w)*.06) rgba(20,26,38,.34)}
-.ipad{--b:.0182;--r:.0205;--rim:.0025}.duo{--b:.0135;--r:.058;--rim:.0045}.iphone{--b:.029;--r:.141;--rim:.0095}
+.ipad{--b:.0182;--r:.0205;--rim:.0025}.ipadup{--b:.0243;--r:.0273;--rim:.0033}.duo{--b:.0135;--r:.058;--rim:.0045}.iphone{--b:.029;--r:.141;--rim:.0095}
 .mac{--b:.0125;--r:.009;--rim:.0018;border-radius:calc(var(--w)*.0215) calc(var(--w)*.0215) 0 0}
+/* The half-open Duo standing like a laptop. The hinge is the rig's x axis; both halves are cut from one screen. */
+.lap{position:absolute;left:var(--x);top:var(--y);width:0;height:0;perspective:calc(var(--w)*3.1);perspective-origin:0 calc(var(--w)*-.2)}
+.lap *{transform-style:preserve-3d}.rig,.half,.leaf{position:absolute;left:0;top:0}
+.half{width:calc(var(--w)*(1 + 2*var(--b)));height:calc(var(--w)*(var(--h) + var(--b)));left:calc(var(--w)*(-.5 - var(--b)))}
+.half.up{top:calc(var(--w)*(-1*var(--h) - var(--b)));transform-origin:50% 100%;--c:calc(var(--w)*(var(--r) + var(--b))) calc(var(--w)*(var(--r) + var(--b))) 0 0}
+.half.low{transform-origin:50% 0;--c:0 0 calc(var(--w)*(var(--r) + var(--b))) calc(var(--w)*(var(--r) + var(--b)))}
+.half i{position:absolute;inset:calc(var(--w)*-.004);border-radius:var(--c)}.half.up i{bottom:3px}.half.low i{top:3px}
+.half .glass{position:absolute;inset:0;border-radius:var(--c);background:#0c0d0f;overflow:hidden;transform-style:flat}
+.half .cut{position:absolute;left:calc(var(--w)*var(--b));width:var(--w);height:calc(var(--w)*var(--h));overflow:hidden}
+.up .cut{bottom:0;border-radius:calc(var(--w)*var(--r)) calc(var(--w)*var(--r)) 0 0}.low .cut{top:0;border-radius:0 0 calc(var(--w)*var(--r)) calc(var(--w)*var(--r))}
+.half .full{position:absolute;left:0;width:var(--w);height:calc(var(--w)*2*var(--h))}.up .full{top:0}.low .full{bottom:0}.full img,.full svg{position:absolute;inset:0;width:100%;height:100%}
+.lap .shadow{position:absolute;left:calc(var(--w)*-.56);top:calc(var(--w)*-.1);width:calc(var(--w)*1.12);height:calc(var(--w)*.92);background:rgba(20,26,38,.5);filter:blur(calc(var(--w)*.035));border-radius:calc(var(--w)*.1);transform-origin:50% calc(var(--w)*.1)}
 .screen{position:relative;border-radius:calc(var(--w)*var(--r));overflow:hidden}
 .screen>img{width:100%;display:block}
 .iphone .screen::after{content:"";position:absolute;left:35.6%;top:calc(var(--w)*.032);width:28.8%;height:calc(var(--w)*.084);border-radius:99px;background:#000}
@@ -23,16 +37,23 @@ h1 b{color:#0a6cff;font-weight:700}
 <div class="kicker"></div><h1></h1><div class="brand"><img src="icon.png">WiredPad</div>
 <script>
 const s=JSON.parse(decodeURIComponent(location.hash.slice(1))),$=q=>document.querySelector(q),add=(e,h)=>e.insertAdjacentHTML('beforeend',h)
-document.documentElement.lang=s.lang;document.body.className=s.canvas[0]<2000?'phone':''
+document.documentElement.lang=s.lang;document.body.className=s.canvas[0]<2000?'phone':s.side?'side':''
 document.body.style.setProperty('--W',s.canvas[0]+'px');document.body.style.setProperty('--H',s.canvas[1]+'px')
+if(s.drop)document.body.style.setProperty('--drop',s.drop+'px')
 if(s.h1)document.body.style.setProperty('--h1',s.h1+'px')
-$('.kicker').textContent=s.kicker;$('h1').innerHTML=s.title
+$('.kicker').innerHTML=s.kicker;$('h1').innerHTML=s.title
 const defs='<defs><filter id="s" x="-60%" y="-60%" width="220%" height="220%"><feDropShadow dx="0" dy="5" stdDeviation="8" flood-opacity=".45"/></filter></defs>'
 // The cable is drawn first, so that both of its ends go behind the devices.
 if(s.cable)add(document.body,`<svg class="over"><path d="${s.cable}" fill="none" stroke="#b9bec7" stroke-width="${s.cableWidth}" stroke-linecap="round"/><path d="${s.cable}" fill="none" stroke="#fbfcfd" stroke-width="${s.cableWidth*.68}" stroke-linecap="round"/>${(s.plugs||[]).map(([x,y,w,h])=>`<rect x="${x-w/2}" y="${y-h/2}" width="${w}" height="${h}" rx="${Math.min(w,h)*.22}" fill="#fbfcfd" stroke="#b9bec7" stroke-width="5"/>`).join('')}</svg>`)
 for(const d of s.devices){const [pw,ph]=d.points
+ if(d.kind=='laptop'){laptop(d);continue}
  add(document.body,`<div class="dev ${d.kind}" style="--x:${d.x}px;--y:${d.y}px;--w:${d.w}px"><div class="screen" style="aspect-ratio:${pw}/${ph}"><img src="${d.image}"><svg viewBox="0 0 ${pw} ${ph}">${defs}${(d.touches||[]).map(t=>(t.length>2?trail(...t):slide(...t))+`<g filter="url(#s)">${dot(t[1])}</g>`).join('')}</svg></div></div>`)
  if(d.pencil){const q=$('.dev:last-child .screen').getBoundingClientRect(),k=q.width/pw;add(document.body,pencil(q.x+d.pencil[0]*k,q.y+d.pencil[1]*k,d.pencil[2],d.pencil[3]))}}
+// d.x, d.y: the middle of the hinge. d.lean: the screen's tilt from upright. d.pitch, d.yaw: where it is seen from.
+function laptop(d){const [pw,ph]=d.points,h=ph/pw/2,T=Math.round(d.w*.036),svg=`<svg viewBox="0 0 ${pw} ${ph}">${defs}${(d.touches||[]).map(t=>slide(...t)+`<g filter="url(#s)">${dot(t[1])}</g>`).join('')}</svg>`
+ const half=(c,turn)=>`<div class="half ${c}" style="transform:rotateX(${turn}deg)">${Array.from({length:T},(_,i)=>i%2&&i<T-4?"":`<i style="transform:translateZ(${i-T}px);background:${i<2||i>T-4?'#8b9098':i>T*.42&&i<T*.58?'#c6cad1':'#b4b9c1'}"></i>`).join('')}<div class="glass"><div class="cut"><div class="full"><img src="${d.image}">${svg}</div></div></div></div>`
+ const W=d.w*(1+2*.0192+.008),spine=Array.from({length:61},(_,i)=>`<div class="leaf" style="width:${W}px;height:${T-5}px;top:5px;left:${-W/2}px;transform-origin:50% -5px;transform:rotateX(${(d.lean-90)*i/60}deg);background:#aab0b8"></div>`).join('')
+ add(document.body,`<div class="lap" style="--x:${d.x}px;--y:${d.y}px;--w:${d.w}px;--h:${h};--b:.0192;--r:.08"><div class="rig" style="transform:rotateX(${-d.pitch}deg) rotateY(${d.yaw}deg)"><div class="shadow" style="transform:translateY(${T+2}px) rotateX(90deg)"></div>${spine}<div class="leaf" style="width:${W-8}px;height:8px;left:${-W/2+4}px;transform:translateY(-1px) rotateX(${(d.lean-90)/2}deg);background:#0c0d0f"></div>${half('up',d.lean)}${half('low',90)}</div></div>`)}
 // Touches are drawn in the Mac screen's points: [photo centre, fingertip, degrees turned] or [start, fingertip].
 // The way each fingertip came widens toward the finger: an arc around the photo's centre, or a straight slide.
 function trail([cx,cy],[x,y],deg){const r=Math.hypot(x-cx,y-cy),a=Math.atan2(y-cy,x-cx);return ribbon(t=>{const b=a-deg*Math.PI/180*(1-t);return[cx+r*Math.cos(b),cy+r*Math.sin(b)]})}

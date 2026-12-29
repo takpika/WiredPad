@@ -33,6 +33,13 @@ jobs:
           version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Mac/Info.plist)"
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME, but the app is $version"; exit 1; }
 
+      # A release page stays as it is, so it must not say anything that is only true today.
+      - name: Check that the release notes will stay true
+        run: |
+          if grep -nEi 'not .*yet|for now|in review|coming soon|currently|まだ|今のところ|現在|審査中|近日|予定' .github/release-notes.md; then
+            echo "These lines will be wrong later. Say it another way, or leave it out."; exit 1
+          fi
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

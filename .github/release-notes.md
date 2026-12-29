@@ -1,7 +1,7 @@
 The Mac app, signed with Developer ID and notarized by Apple. Open the disk image and drag WiredPadMac to Applications. To update, quit WiredPad first and replace the app.
 
 - Needs a Mac with Apple silicon and macOS 27.2 or later.
-- The iPad and iPhone app is on the [App Store](https://apps.apple.com/app/wiredpad/id6852442142). Version 0.2 of it is in review; until then 0.1 works with this version, without the new features.
+- Get the iPad and iPhone app from the [App Store](https://apps.apple.com/app/wiredpad/id6852442142). Different versions of the two apps work together; new features need the new version of both.
 
 New in 0.2:
 
@@ -18,7 +18,7 @@ The [README](https://github.com/takpika/WiredPad#readme) says what each needs an
 Mac版アプリです。Developer IDで署名し、Appleの公証を受けています。ディスクイメージを開き、WiredPadMacを「アプリケーション」へドラッグしてください。更新するときは、先にWiredPadを終了してから置き換えます。
 
 - Appleシリコン搭載のMacと、macOS 27.2以降が必要です。
-- iPad・iPhone版は[App Store](https://apps.apple.com/app/wiredpad/id6852442142)にあります。0.2は審査中です。それまでは0.1のままでもこの版とつながりますが、新しい機能は使えません。
+- iPad・iPhone版は[App Store](https://apps.apple.com/app/wiredpad/id6852442142)から入れられます。MacとiPadの版が違っていてもつながりますが、新しい機能を使うには両方を新しくしてください。
 
 0.2の新しい点:
 
