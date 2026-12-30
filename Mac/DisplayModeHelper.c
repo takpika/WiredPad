@@ -17,6 +17,8 @@ int main(int argc, char **argv) {
     CFDictionaryRef options = CFDictionaryCreate(NULL, (const void **)&key, (const void **)&value,
                                                  1, &kCFTypeDictionaryKeyCallBacks,
                                                  &kCFTypeDictionaryValueCallBacks);
+    // macOS 12 waits for itself forever if the question below is a program's first about displays.
+    CGMainDisplayID();
     // While it mirrors another display, macOS gives it a resolution to go with that one's. With
     // any other, macOS would not mirror again when the display is gone and comes back.
     if (CGDisplayMirrorsDisplay(display) != kCGNullDirectDisplay) {

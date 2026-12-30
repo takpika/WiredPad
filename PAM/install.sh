@@ -43,7 +43,8 @@ done
 remove_lines() {
   [[ -f $pam ]] || return 0
   grep -vF pam_wiredpad.so $pam > $pam.wiredpad || true
-  cat $pam.wiredpad > $pam && rm $pam.wiredpad
+  cat $pam.wiredpad > $pam
+  rm $pam.wiredpad
 }
 
 remove_old() {
@@ -60,6 +61,10 @@ if [[ $action == uninstall ]]; then
   print "Removed. sudo uses Touch ID and the password as before."
   exit 0
 fi
+
+# sudo reads that file from macOS 14 on. Its own file is no way around: macOS lets a terminal change
+# that only with Full Disk Access, and puts it back with every update.
+grep -qw sudo_local /etc/pam.d/sudo || { print -u2 "This needs macOS 14 or later."; exit 1; }
 
 home=$(dscl . -read /Users/$user NFSHomeDirectory | awk '{print $2}')
 source_key=$home/.wiredpad/sudo.pub
@@ -87,6 +92,8 @@ fi
 # The line goes first, so what it cannot do falls through to pam_tid and then the password.
 [[ -f $pam ]] || cp /etc/pam.d/sudo_local.template $pam
 remove_lines
-{ print -r -- "$line"; cat $pam; } > $pam.wiredpad && cat $pam.wiredpad > $pam && rm $pam.wiredpad
+{ print -r -- "$line"; cat $pam; } > $pam.wiredpad
+cat $pam.wiredpad > $pam
+rm $pam.wiredpad
 remove_old
 print "Installed. sudo now asks Touch ID, on the iPad too if it has keys, even while WiredPad streams."

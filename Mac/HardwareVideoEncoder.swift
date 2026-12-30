@@ -34,6 +34,11 @@ final class HardwareVideoEncoder {
     private var beginsAnew = false
     private let statsLock = NSLock()
     private var completedFrames = 0
+    private var framesInside = 0
+    /// The encoder keeps pictures until more come, whatever it was asked for. On the capture queue only.
+    private var holdsPictures = false
+    private var pausesHolding = 0
+    private var sentSincePause = 0
     private var failedFrames = 0
     private var skippedFrames = 0
     private var lastBytes: Int?
@@ -64,7 +69,10 @@ final class HardwareVideoEncoder {
             var specification: [String: Any] = [
                 kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true
             ]
-            if lowLatency { specification[kVTVideoEncoderSpecification_EnableLowLatencyRateControl as String] = true }
+            if lowLatency {
+                guard #available(macOS 11.3, *) else { continue }
+                specification[kVTVideoEncoderSpecification_EnableLowLatencyRateControl as String] = true
+            }
             status = VTCompressionSessionCreate(
                 allocator: kCFAllocatorDefault,
                 width: Int32(codedWidth), height: Int32(codedHeight),
@@ -94,8 +102,10 @@ final class HardwareVideoEncoder {
         try set(kVTCompressionPropertyKey_AverageBitRate, bitRate as CFNumber)
         try set(kVTCompressionPropertyKey_MaxKeyFrameInterval, (frameRate * 2) as CFNumber)
         // Optional speed-ups; not every encoder supports them.
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
-                             value: kCFBooleanTrue)
+        if #available(macOS 11, *) {
+            VTSessionSetProperty(created, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+                                 value: kCFBooleanTrue)
+        }
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 0 as CFNumber)
         let prepared = VTCompressionSessionPrepareToEncodeFrames(created)
         guard prepared == noErr else { throw HardwareVideoEncoderError.operation("encode.stage.prepare", prepared) }
@@ -150,13 +160,33 @@ final class HardwareVideoEncoder {
         let refcon = Unmanaged.passRetained(NSNumber(value: ProcessInfo.processInfo.systemUptime)).toOpaque()
         let whole = beginsAnew ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
         beginsAnew = false
+        statsLock.lock(); framesInside += 1; statsLock.unlock()
+        sentSincePause += 1
         let status = VTCompressionSessionEncodeFrame(
             session, imageBuffer: pixel,
             presentationTimeStamp: time,
             duration: .invalid, frameProperties: whole, sourceFrameRefcon: refcon, infoFlagsOut: nil
         )
-        if status != noErr { Unmanaged<NSNumber>.fromOpaque(refcon).release() }
+        if status != noErr {
+            Unmanaged<NSNumber>.fromOpaque(refcon).release()
+            statsLock.lock(); framesInside -= 1; statsLock.unlock()
+        }
         guard status == noErr else { throw HardwareVideoEncoderError.operation("encode.stage.frame", status) }
+        if holdsPictures { VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: time) }
+    }
+
+    /// Lets go of the pictures an encoder may keep until more come. Called once none has come for a while.
+    func finish() {
+        statsLock.lock(); let inside = framesInside; statsLock.unlock()
+        // One or two may still be at work by now. More of them, pause after pause, are being kept;
+        // an encoder that is only slow for a moment has none left at one of them.
+        if sentSincePause > 2 {
+            pausesHolding = inside > 2 ? pausesHolding + 1 : 0
+            if pausesHolding == 3 { holdsPictures = true }
+        }
+        sentSincePause = 0
+        guard inside > 0, let session else { return }
+        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
     }
 
     /// The most the picture has use for, in bits per second.
@@ -211,6 +241,7 @@ final class HardwareVideoEncoder {
 
     fileprivate func finishFrame(start: Double, status: OSStatus, sample: CMSampleBuffer?) {
         statsLock.lock()
+        framesInside -= 1
         lastBytes = status == noErr ? sample.map(CMSampleBufferGetTotalSampleSize) : nil
         if status == noErr, sample != nil {
             completedFrames += 1

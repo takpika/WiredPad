@@ -13,7 +13,9 @@ struct SettingsView: View {
         case general, devices, permissions, signing, diagnostics
         var id: Self { self }
 
-        var title: LocalizedStringKey {
+        var title: LocalizedStringKey { LocalizedStringKey(titleKey) }
+
+        var titleKey: String {
             switch self {
             case .general: return "mac.tab.general"
             case .devices: return "mac.tab.pairing"
@@ -24,20 +26,18 @@ struct SettingsView: View {
         }
     }
 
-    /// Settings open on the pane used last, as the guidelines ask.
-    @AppStorage("WiredPad.settingsPane") private var pane = Pane.general
-    @StateObject private var pictures = DesktopPictures()
+    @ObservedObject private var choice = SettingsPane.shared
+    /// Watched by the figures that show them, not here.
+    @State private var pictures = DesktopPictures()
 
     var body: some View {
-        NavigationSplitView {
-            List(Pane.allCases, selection: Binding(get: { pane }, set: { if let new = $0 { pane = new } })) { item in
-                Label(item.title, systemImage: symbol(item))
+        SidebarSplit {
+            List(Pane.allCases, selection: Binding(get: { choice.pane }, set: { if let new = $0 { choice.pane = new } })) {
+                IconLabel($0.title, symbol: symbol($0))
             }
-            .navigationSplitViewColumnWidth(190)
-            .toolbar(removing: .sidebarToggle)
         } detail: {
             Group {
-                switch pane {
+                switch choice.pane {
                 case .general: GeneralPane(model: model, driver: driver)
                 case .devices: DevicesPane(model: model)
                 case .permissions: PermissionsPane(model: model, permissions: permissions, driver: driver)
@@ -45,11 +45,11 @@ struct SettingsView: View {
                 case .diagnostics: DiagnosticsPane(model: model)
                 }
             }
-            .navigationTitle(pane.title)
+            .paneTitle(choice.pane.title)
         }
-        .frame(width: 720, height: 480)
+        .frame(width: SidebarSplitWidth.window, height: 480)
         .environmentObject(pictures)
-        .task(id: model.displayID) { await pictures.load(deviceDisplay: model.displayID) }
+        .whileShown(model.displayID) { await pictures.load(deviceDisplay: model.displayID) }
         // sudo is set up from a terminal, so look again on coming back from one.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshSigning()
@@ -67,13 +67,22 @@ struct SettingsView: View {
     }
 }
 
+/// The pane that Settings show. They open on the one used last, as the guidelines ask.
+final class SettingsPane: ObservableObject {
+    static let shared = SettingsPane()
+
+    @Published var pane = UserDefaults.standard.string(forKey: "WiredPad.settingsPane")
+        .flatMap(SettingsView.Pane.init) ?? .general {
+        didSet { UserDefaults.standard.set(pane.rawValue, forKey: "WiredPad.settingsPane") }
+    }
+}
+
 /// A pane's grouped form.
 private struct Pane<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        Form { content() }
-            .formStyle(.grouped)
+        GroupedForm(content: content)
     }
 }
 
@@ -85,15 +94,14 @@ private struct PaneHeader: View {
     let detail: LocalizedStringKey
 
     var body: some View {
-        Section {
+        FormSection {
             HStack(spacing: 14) {
-                Image(systemName: symbol)
-                    .font(.system(size: 26, weight: .regular))
-                    .foregroundStyle(Color.accentColor)
+                Symbol(name: symbol, size: 26)
+                    .foregroundColor(.accentColor)
                     .frame(width: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.headline)
-                    Text(detail).font(.callout).foregroundStyle(.secondary)
+                    Text(detail).font(.callout).secondaryColor()
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -110,7 +118,7 @@ private struct GeneralPane: View {
 
     var body: some View {
         Pane {
-            Section {
+            FormSection {
                 Stage(model: model) {
                     LinkIndicator(status: model.route, running: model.running, path: model.path)
                 } deviceDetail: {
@@ -118,19 +126,19 @@ private struct GeneralPane: View {
                                text: model.running ? "mac.state.connected"
                                    : model.connecting ? "mac.state.connecting" : "mac.state.disconnected")
                 }
-                .help(model.status)
+                .tip(model.status)
             }
 
             if model.running {
-                Section {
+                FormSection {
                     ForEach(Array(specs.enumerated()), id: \.offset) { _, spec in
-                        LabeledContent(spec.0) { Text(spec.1).monospacedDigit() }
+                        LabeledRow(spec.0) { Text(spec.1).digits() }
                     }
                 }
             } else {
-                Section {
+                FormSection {
                     Text(L10n.tr("mac.permission.note", model.deviceNoun))
-                        .foregroundStyle(.secondary)
+                        .secondaryColor()
                 }
             }
 
@@ -139,10 +147,10 @@ private struct GeneralPane: View {
 
             // Only a device that can show HDR is offered it.
             if model.deviceSupportsHDR {
-                Section {
+                FormSection {
                     Toggle(isOn: $model.hdrEnabled) {
                         Text("mac.hdr.toggle")
-                        Text("mac.hdr.note")
+                        Text("mac.hdr.note").switchNote()
                     }
                 }
             }
@@ -162,12 +170,15 @@ private struct GeneralPane: View {
     }
 
     private func problem(_ title: LocalizedStringKey, _ detail: String) -> some View {
-        Section {
-            Label {
-                Text(title)
-                Text(detail).textSelection(.enabled)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+        FormSection {
+            let icon = Symbol(name: "exclamationmark.triangle.fill").foregroundColor(.yellow)
+            if #available(macOS 11, *) {
+                Label {
+                    Text(title)
+                    Text(detail).selectable()
+                } icon: { icon }
+            } else {
+                SideBySide(icon: icon, text: Text(title) + Text("\n") + Text(detail))
             }
         }
     }
@@ -189,7 +200,7 @@ private struct Stage<Middle: View, Detail: View, Device: View>: View {
             VStack(spacing: 8) {
                 LaptopFigure(image: pictures.mac.map { Image(nsImage: $0) })
                 Text(Host.current().localizedName ?? "Mac").font(.headline).lineLimit(1)
-                macDetail.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                macDetail.font(.caption.monospacedDigit()).secondaryColor()
             }
             .frame(minWidth: 180)
             middle()
@@ -198,7 +209,7 @@ private struct Stage<Middle: View, Detail: View, Device: View>: View {
                 device()
                 deviceDetail()
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .secondaryColor()
             }
             .frame(minWidth: 150)
         }
@@ -261,9 +272,8 @@ private struct Connector<Footer: View>: View {
         VStack(spacing: 6) {
             HStack(spacing: 6) {
                 line
-                Image(systemName: symbol)
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                Symbol(name: symbol, size: 18, weight: .medium)
+                    .foregroundColor(active ? .accentColor : .secondary)
                     .frame(width: 38, height: 38)
                     .background(Circle().fill(active ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.12)))
                 line
@@ -272,7 +282,7 @@ private struct Connector<Footer: View>: View {
                 .font(.callout.weight(.semibold).monospacedDigit())
             footer()
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .secondaryColor()
         }
         .frame(width: 170)
     }
@@ -303,7 +313,17 @@ private final class DesktopPictures: ObservableObject {
 
     private static func picture(_ screen: NSScreen?) async -> NSImage? {
         guard let screen, let url = NSWorkspace.shared.desktopImageURL(for: screen) else { return nil }
-        return await Task.detached { NSImage(contentsOf: url) }.value
+        // Only as large as the figures show it: a desktop picture is large, and the whole of it would be
+        // decoded again each time the figure is drawn.
+        let picture = await Task.detached { () -> CGImage? in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 640
+            ] as CFDictionary)
+        }.value
+        return picture.map { NSImage(cgImage: $0, size: .zero) }
     }
 }
 
@@ -320,7 +340,7 @@ private struct LinkIndicator: View {
         Connector(symbol: primary.map(symbol) ?? "ellipsis", active: primary != nil,
                   title: primary.map(name) ?? "") {
             ForEach(running ? status.ranks.filter { $0 != primary } : [], id: \.self) { rank in
-                Label(L10n.tr("mac.link.standby", name(rank)), systemImage: symbol(rank))
+                IconLabel(L10n.tr("mac.link.standby", name(rank)), symbol: symbol(rank))
             }
         }
     }
@@ -356,7 +376,7 @@ private struct LaptopFigure: View {
                 .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                 .padding(4)
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(white: 0.1)))
-            UnevenRoundedRectangle(bottomLeadingRadius: 4, bottomTrailingRadius: 4, style: .continuous)
+            LaptopBase()
                 .fill(LinearGradient(colors: [Color(white: 0.78), Color(white: 0.6)], startPoint: .top, endPoint: .bottom))
                 .frame(width: 176, height: 6)
         }
@@ -368,6 +388,20 @@ private struct LaptopFigure: View {
         } else {
             Color(white: 0.25)
         }
+    }
+}
+
+/// The front edge of a laptop, round at its lower corners.
+private struct LaptopBase: Shape {
+    func path(in rect: CGRect) -> Path {
+        if #available(macOS 13, *) {
+            return UnevenRoundedRectangle(bottomLeadingRadius: 4, bottomTrailingRadius: 4, style: .continuous).path(in: rect)
+        }
+        // The upper half of a taller shape is left out.
+        var tall = rect
+        tall.origin.y -= 8
+        tall.size.height += 8
+        return Path(roundedRect: tall, cornerRadius: 4, style: .continuous)
     }
 }
 
@@ -407,15 +441,15 @@ private struct DevicesPane: View {
     var body: some View {
         Pane {
             PaneHeader(symbol: "ipad.and.iphone", title: "mac.tab.pairing", detail: "mac.header.devices")
-            Section {
+            FormSection {
                 if model.pairedPads.isEmpty {
-                    Text("mac.pair.none").foregroundStyle(.secondary)
+                    Text("mac.pair.none").secondaryColor()
                 }
                 ForEach(model.pairedPads) { pad in
-                    LabeledContent {
+                    LabeledRow {
                         Button("mac.pair.forget") { model.forget(pad) }
                     } label: {
-                        Label(pad.name, systemImage: "ipad.and.iphone")
+                        IconLabel(pad.name, symbol: "ipad.and.iphone")
                     }
                 }
             } header: {
@@ -434,13 +468,13 @@ private struct SigningPane: View {
         Pane {
             PaneHeader(symbol: model.biometrySymbol, title: "mac.tab.signing",
                        detail: LocalizedStringKey(L10n.tr("mac.header.signing", model.deviceNoun, model.biometryName)))
-            Section {
+            FormSection {
                 if let setup = model.signingSetup {
-                    LabeledContent(L10n.tr("mac.signing.key", setup.deviceName)) {
+                    LabeledRow(L10n.tr("mac.signing.key", setup.deviceName)) {
                         Button("mac.signing.forget") { model.forgetSigning() }
                     }
                 } else {
-                    LabeledContent(L10n.tr("mac.signing.none", model.deviceNoun, model.biometryName)) {
+                    LabeledRow(L10n.tr("mac.signing.none", model.deviceNoun, model.biometryName)) {
                         Button("mac.signing.setup") { model.setUpSigning() }
                             .disabled(!model.running)
                     }
@@ -450,27 +484,27 @@ private struct SigningPane: View {
             }
 
             if let setup = model.signingSetup {
-                Section {
+                FormSection {
                     Toggle(isOn: Binding(get: { model.sshEnabled }, set: { model.setSSH($0) })) {
                         Text("mac.signing.ssh.title")
-                        Text("mac.signing.ssh.note")
+                        Text("mac.signing.ssh.note").switchNote()
                     }
-                    LabeledContent("mac.signing.fingerprint") {
+                    LabeledRow("mac.signing.fingerprint") {
                         HStack(spacing: 8) {
                             Text(Self.fingerprint(setup.ssh))
-                                .font(.callout.monospaced())
+                                .font(.system(.callout, design: .monospaced))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                                .textSelection(.enabled)
+                                .selectable()
                             Button {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(
                                     SSHKey.publicKeyLine(setup.ssh) + " WiredPad \(setup.deviceName)", forType: .string)
                             } label: {
-                                Image(systemName: "doc.on.doc")
+                                Symbol(name: "doc.on.doc")
                             }
                             .buttonStyle(.borderless)
-                            .help(L10n.tr("mac.signing.copy"))
+                            .tip(L10n.tr("mac.signing.copy"))
                         }
                     }
                 } header: {
@@ -478,9 +512,10 @@ private struct SigningPane: View {
                 }
             }
 
-            Section {
-                LabeledContent {
-                    if let command = model.sudoState == .on ? SudoSetup.uninstallCommand : SudoSetup.installCommand {
+            FormSection {
+                LabeledRow {
+                    if SudoSetup.isSupported,
+                       let command = model.sudoState == .on ? SudoSetup.uninstallCommand : SudoSetup.installCommand {
                         Button(model.sudoState == .on ? "mac.signing.sudo.copyoff" : "mac.signing.sudo.copyon") {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(command, forType: .string)
@@ -490,7 +525,8 @@ private struct SigningPane: View {
                 } label: {
                     Text(model.sudoState == .on ? "mac.signing.sudo.on"
                          : model.sudoState == .stale ? "mac.signing.sudo.stale" : "mac.signing.sudo.off")
-                    Text(L10n.tr("mac.signing.sudo.note", model.deviceNoun, model.biometryName))
+                    Text(SudoSetup.isSupported ? L10n.tr("mac.signing.sudo.note", model.deviceNoun, model.biometryName)
+                         : L10n.tr("mac.signing.sudo.macos14"))
                 }
             } header: {
                 Text("sudo")
@@ -512,17 +548,16 @@ private struct PermissionsPane: View {
     @ObservedObject var model: MacSession
     let permissions: Permissions
     let driver: DriverExtensionController
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Pane {
             PaneHeader(symbol: "checkmark.shield", title: "mac.tab.permissions", detail: "mac.header.permissions")
             PermissionSections(permissions: permissions, driver: driver, deviceNoun: model.deviceNoun)
-            Section {
-                LabeledContent {
+            FormSection {
+                LabeledRow {
                     Button("mac.permissions.setup.open") {
-                        openWindow(id: SetupView.windowID)
-                        NSApp.activate()
+                        AppDelegate.current?.openSetup()
+                        NSApp.comeForward()
                     }
                 } label: {
                     Text("mac.permissions.setup")
@@ -542,23 +577,23 @@ private struct StatsSection: View {
     let deviceNoun: String
 
     var body: some View {
-        Section {
-            LabeledContent("mac.stat.encode") {
+        FormSection {
+            LabeledRow("mac.stat.encode") {
                 Text(stats.macReport.map {
                     String(format: "%d fps · %.1f ms · %d Mbps", $0.frames, $0.averageProcessingMS, $0.bitRate / 1_000_000)
-                } ?? "–").monospacedDigit()
+                } ?? "–").digits()
             }
-            LabeledContent(L10n.tr("mac.stat.decode", deviceNoun)) {
+            LabeledRow(L10n.tr("mac.stat.decode", deviceNoun)) {
                 Text(stats.ipadReport.map {
                     String(format: "%d fps · %.1f ms · %d %@", $0.frames, $0.averageProcessingMS, $0.droppedFrames,
                            L10n.tr("mac.stat.dropped"))
-                } ?? "–").monospacedDigit()
+                } ?? "–").digits()
             }
-            LabeledContent("mac.stat.touches") {
-                Text("\(stats.maxReceivedTouches) / \(stats.maxSentTouches)").monospacedDigit()
+            LabeledRow("mac.stat.touches") {
+                Text("\(stats.maxReceivedTouches) / \(stats.maxSentTouches)").digits()
             }
             if !stats.links.isEmpty {
-                LabeledContent("mac.stat.links") { Text(stats.links).monospacedDigit() }
+                LabeledRow("mac.stat.links") { Text(stats.links).digits() }
             }
         } header: {
             Text("mac.stat.section")
@@ -574,15 +609,17 @@ private struct DiagnosticsPane: View {
             PaneHeader(symbol: "waveform.path.ecg", title: "mac.diagnostics.title", detail: "mac.header.diagnostics")
             StatsSection(stats: model.stats, deviceNoun: model.deviceNoun)
 
-            Section {
+            FormSection {
                 Toggle(L10n.tr("mac.diagnostics.overlay", model.deviceNoun), isOn: Binding(
                     get: { model.showDiagnostics },
                     set: { if $0 != model.showDiagnostics { model.toggleDiagnostics() } }
                 ))
-                LabeledContent("mac.diagnostics.tools") {
+                LabeledRow("mac.diagnostics.tools") {
                     HStack {
-                        Button("mac.diagnostics.probe") { model.openTouchProbe() }
-                        Button("mac.diagnostics.hidtest") { model.sendTestTouches() }
+                        if CoreTouchDevice.isUseful {
+                            Button("mac.diagnostics.probe") { model.openTouchProbe() }
+                            Button("mac.diagnostics.hidtest") { model.sendTestTouches() }
+                        }
                         Button("mac.diagnostics.brightnessprobe") { model.probeBrightness() }
                         Button("mac.diagnostics.handover") { model.testHandover() }
                             .disabled(!(model.route.usb && model.route.wifi))
@@ -590,8 +627,8 @@ private struct DiagnosticsPane: View {
                     .disabled(model.displayID == 0)
                 }
             } footer: {
-                Text([L10n.tr("mac.diagnostics.selftest", model.selfTestStatus), model.brightnessDiagnostic]
-                    .joined(separator: " · "))
+                Text(((CoreTouchDevice.isUseful ? [L10n.tr("mac.diagnostics.selftest", model.selfTestStatus)] : [])
+                      + [model.brightnessDiagnostic]).joined(separator: " · "))
             }
         }
     }

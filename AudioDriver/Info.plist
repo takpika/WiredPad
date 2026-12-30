@@ -15,7 +15,7 @@
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>15.0</string>
+	<string>10.15</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 takpika</string>
 	<key>CFPlugInFactories</key>

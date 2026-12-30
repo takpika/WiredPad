@@ -1,6 +1,8 @@
-import AVFAudio
+import AVFoundation
 import CoreAudio
+import CoreMedia
 import Foundation
+import ScreenCaptureKit
 
 /// The iPad as one of the Mac's sound outputs, for macOS's own sound settings to choose.
 ///
@@ -9,6 +11,11 @@ import Foundation
 /// gives it a clock but cannot have a volume. Either way a tap takes what is played to it. macOS
 /// allows the tap with the Screen Recording permission WiredPad already has. Should WiredPad
 /// quit unexpectedly, the sound comes out of the Mac.
+///
+/// Before macOS 14.2 there are no taps. The Mac's sound then comes from ScreenCaptureKit, and as
+/// nothing else would keep it from the Mac's speakers, only the driver can show the device.
+/// ScreenCaptureKit has no sound on macOS 12, where the driver gives it back to WiredPad, as a
+/// device's input. macOS asks for the Microphone permission for that.
 final class RemoteSpeaker {
     /// Sound to play on the iPad. Called on a queue of its own.
     private let onSound: (SoundPacket) -> Void
@@ -32,6 +39,9 @@ final class RemoteSpeaker {
     private var tap = AudioObjectID(kAudioObjectUnknown)
     private var reader = AudioObjectID(kAudioObjectUnknown)
     private var ioProc: AudioDeviceIOProcID?
+    private var screenSound: (start: () -> Void, stop: () -> Void)?
+    /// Whether the sound comes from the driver's device itself.
+    static var needsMicrophone: Bool { if #available(macOS 13, *) { false } else { true } }
     private var listeners: [(object: AudioObjectID, address: AudioObjectPropertyAddress,
                              block: AudioObjectPropertyListenerBlock)] = []
     private var stopped = false
@@ -45,6 +55,20 @@ final class RemoteSpeaker {
     private var sampleRate = 48_000
     private var silentFrames = 0
     private var heardBuffers = 0
+    /// Counts the taps, each of which replaces the one before.
+    private var taps = 0
+    /// The tap before, which is heard until the new one is.
+    private var replaced: (tap: AudioObjectID, reader: AudioObjectID, ioProc: AudioDeviceIOProcID?)?
+    /// What the tap that is heard has told so far.
+    private var heard = Heard()
+    private struct Heard {
+        var tap = 0
+        /// The time its next sound should have.
+        var next: Float64?
+        var frames = 0
+        /// The length of a silence that puts the tap in doubt.
+        var doubt = 12_000
+    }
     /// While a sound plays and the tap has yet to be checked: what it had heard before, and when
     /// the sound began.
     private var hearing: (before: Int, from: Date)?
@@ -146,6 +170,9 @@ final class RemoteSpeaker {
         if driver != kAudioObjectUnknown {
             try showDevice()
         } else {
+            guard #available(macOS 14.2, *) else {
+                return linkLog.info("sound output: needs the audio driver on this macOS")
+            }
             guard let carrier = Self.carrier() else { throw Self.error("the Mac has no sound output") }
             try Self.check(AudioHardwareCreateAggregateDevice([
                 kAudioAggregateDeviceUIDKey: uid,
@@ -156,13 +183,51 @@ final class RemoteSpeaker {
             ] as CFDictionary, &device), "device")
         }
 
+        if #available(macOS 14.2, *) {
+            try makeTap()
+        } else if #available(macOS 13, *) {
+            let sound = ScreenSound(queue: soundQueue) { [weak self] in self?.deliver($0) }
+            screenSound = (sound.start, sound.stop)
+        } else {
+            try makeInput()
+        }
+        listen(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice) { [weak self] in
+            self?.updateSelected()
+        }
+        if driver != kAudioObjectUnknown {
+            for property in [kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyMute] {
+                listen(device, property, kAudioObjectPropertyScopeOutput) { [weak self] in self?.updateVolume() }
+            }
+        }
+        // macOS knows the choice only while the device stays the same one.
+        if selectAgain {
+            selectAgain = false
+            Self.chooseOutput(device)
+        }
+        updateSelected()
+        // A tap's reader waits for sound; the device's own input would run on and on.
+        if reader != device { arm() }
+        linkLog.info("sound output \(self.device) made, driver \(self.driver != 0), \(self.sampleRate) Hz")
+    }
+
+    /// Takes what is played to the device.
+    @available(macOS 14.2, *)
+    private func makeTap() throws {
+        try startTap()
+        listen(device, kAudioDevicePropertyDeviceIsRunningSomewhere) { [weak self] in self?.updateReading() }
+    }
+
+    @available(macOS 14.2, *)
+    private func startTap() throws {
+        taps += 1
+        let number = taps
         let description = CATapDescription(__excludingProcesses: [], andDeviceUID: uid, withStream: 0)
         description.name = name
         description.isPrivate = true
         description.muteBehavior = .muted
         try Self.check(AudioHardwareCreateProcessTap(description, &tap), "tap")
         try Self.check(AudioHardwareCreateAggregateDevice([
-            kAudioAggregateDeviceUIDKey: uid + ".reader",
+            kAudioAggregateDeviceUIDKey: uid + ".reader\(number)",
             kAudioAggregateDeviceNameKey: name,
             kAudioAggregateDeviceIsPrivateKey: 1,
             // The reader then waits for sound, so none is missed and nothing runs before it.
@@ -172,34 +237,65 @@ final class RemoteSpeaker {
         // Small steps, since each one's length is added to the delay.
         var address = Self.address(kAudioDevicePropertyBufferFrameSize), step = UInt32(128)
         AudioObjectSetPropertyData(reader, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &step)
-        try Self.check(AudioDeviceCreateIOProcIDWithBlock(&ioProc, reader, soundQueue) { [weak self] _, input, _, _, _ in
-            self?.deliver(input)
+        try Self.check(AudioDeviceCreateIOProcIDWithBlock(&ioProc, reader, soundQueue) { [weak self] _, input, time, _, _ in
+            self?.deliver(input, at: time.pointee.mSampleTime, from: number)
         }, "reader")
-
-        listen(device, kAudioDevicePropertyDeviceIsRunningSomewhere) { [weak self] in self?.updateReading() }
         listen(tap, kAudioTapPropertyFormat) { [weak self] in self?.updateFormat() }
-        listen(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice) { [weak self] in
-            self?.updateSelected()
-        }
-        if driver != kAudioObjectUnknown {
-            for property in [kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyMute] {
-                listen(device, property, kAudioObjectPropertyScopeOutput) { [weak self] in self?.updateVolume() }
-            }
-        }
         updateFormat()
-        // macOS knows the choice only while the device stays the same one.
-        if selectAgain {
-            selectAgain = false
-            Self.chooseOutput(device)
+    }
+
+    /// Makes the tap anew, next to the one there is, so that nothing is missed.
+    @available(macOS 14.2, *)
+    private func replaceTap(_ number: Int) {
+        guard number == taps, reading, replaced == nil, tap != kAudioObjectUnknown else { return }
+        replaced = (tap, reader, ioProc)
+        (tap, reader, ioProc) = (AudioObjectID(kAudioObjectUnknown), AudioObjectID(kAudioObjectUnknown), nil)
+        do {
+            try startTap()
+            arm()
+            linkLog.debug("sound output: a new tap, as the last one fell silent")
+        } catch {
+            linkLog.error("sound output: \(error.localizedDescription, privacy: .public)")
+            startSoon()
         }
-        updateSelected()
-        arm()
-        linkLog.info("sound output \(self.device) made, driver \(self.driver != 0), \(self.sampleRate) Hz")
+        // It hears nothing if the sound has just ended.
+        let mine = taps
+        Self.queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, taps == mine, replaced != nil else { return }
+            removeReplaced()
+            if reading { checkHearing(since: soundQueue.sync { self.heardBuffers }) }
+        }
+    }
+
+    private func removeReplaced() {
+        guard let old = replaced else { return }
+        replaced = nil
+        // Core Audio lets go of its listeners by itself.
+        listeners.removeAll { $0.object == old.tap }
+        if let ioProc = old.ioProc {
+            AudioDeviceStop(old.reader, ioProc)
+            AudioDeviceDestroyIOProcID(old.reader, ioProc)
+        }
+        if old.reader != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(old.reader) }
+        if #available(macOS 14.2, *), old.tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(old.tap) }
+    }
+
+    /// Takes what is played to the device from its own input.
+    private func makeInput() throws {
+        reader = device
+        try Self.check(AudioDeviceCreateIOProcIDWithBlock(&ioProc, reader, soundQueue) { [weak self] _, input, _, output, _ in
+            // The device plays this too.
+            for buffer in UnsafeMutableAudioBufferListPointer(output) {
+                if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
+            }
+            self?.deliver(input)
+        }, "input")
+        listen(device, kAudioDevicePropertyDeviceIsRunningSomewhere) { [weak self] in self?.updateInput() }
     }
 
     /// Asks the driver for the device and waits for Core Audio to list it.
     private func showDevice() throws {
-        try Self.check(AudioDriver.show(["uid": uid, "name": name], on: driver), "driver")
+        try Self.check(AudioDriver.show(["uid": uid, "name": name, "input": Self.needsMicrophone], on: driver), "driver")
         let deadline = Date(timeIntervalSinceNow: 3)
         repeat {
             device = AudioDriver.translate(uid, kAudioHardwarePropertyTranslateUIDToDevice)
@@ -220,6 +316,9 @@ final class RemoteSpeaker {
             AudioDeviceDestroyIOProcID(reader, ioProc)
         }
         ioProc = nil
+        removeReplaced()
+        screenSound?.stop()
+        screenSound = nil
         // The device goes before its tap, or the sound would come out of the Mac for a moment.
         if driver != kAudioObjectUnknown {
             _ = AudioDriver.show([:], on: driver)
@@ -231,8 +330,8 @@ final class RemoteSpeaker {
         } else if device != kAudioObjectUnknown {
             AudioHardwareDestroyAggregateDevice(device)
         }
-        if reader != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(reader) }
-        if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
+        if reader != kAudioObjectUnknown, reader != device { AudioHardwareDestroyAggregateDevice(reader) }
+        if #available(macOS 14.2, *), tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
         device = AudioObjectID(kAudioObjectUnknown)
         reader = AudioObjectID(kAudioObjectUnknown)
         tap = AudioObjectID(kAudioObjectUnknown)
@@ -263,6 +362,9 @@ final class RemoteSpeaker {
         volume = nil
         linkLog.info("sound output chosen: \(now)")
         onSelected(now)
+        // It would hear what goes to any other output as well.
+        if now { screenSound?.start() } else { screenSound?.stop() }
+        if reader == device { updateInput() }
     }
 
     private func updateVolume() {
@@ -314,6 +416,34 @@ final class RemoteSpeaker {
         }
     }
 
+    /// Reads the device's input while something plays. Reading alone keeps the device running, so
+    /// whether anything else does shows only once the reader has stopped, after a long silence.
+    private func updateInput() {
+        guard let ioProc else { return }
+        let playing = selected == true
+            && (Self.value(device, kAudioDevicePropertyDeviceIsRunningSomewhere) ?? UInt32(0)) != 0
+        if playing, !reading {
+            guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+                return AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                    if granted { Self.queue.async { self?.updateInput() } }
+                }
+            }
+            reading = true
+            soundQueue.async { [weak self] in self?.silentFrames = 0 }
+            arm()
+        } else if !playing, reading {
+            reading = false
+            AudioDeviceStop(reader, ioProc)
+        }
+    }
+
+    private func rest() {
+        guard reading, reader == device, let ioProc else { return }
+        reading = false
+        AudioDeviceStop(reader, ioProc)
+        Self.queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.updateInput() }
+    }
+
     /// Makes the device anew if the tap heard nothing of what played, not even silence.
     private func checkHearing(since heard: Int) {
         if soundQueue.sync(execute: { heardBuffers }) != heard { return failures = 0 }
@@ -328,11 +458,38 @@ final class RemoteSpeaker {
         if result != noErr { linkLog.error("sound output reader: \(result)") }
     }
 
-    private func deliver(_ input: UnsafePointer<AudioBufferList>) {
+    /// Once a player is held up for a moment, a tap can hear nothing but silence from it for as long as
+    /// it plays (seen on macOS 26). A new tap hears it, so a silence is worth another one now and then.
+    private func deliver(_ input: UnsafePointer<AudioBufferList>, at time: Float64, from number: Int) {
+        guard number >= heard.tap else { return }
+        if number > heard.tap {
+            heard = Heard(tap: number, doubt: heard.doubt)
+            Self.queue.async { [weak self] in self?.removeReplaced() }
+        }
+        let frames = deliver(input)
+        // The clock is another one while nothing plays, which is far more than a moment away.
+        let late = heard.next.map { time - $0 } ?? 0
+        let heldUp = late > Float64(sampleRate / 50) && late < Float64(sampleRate)
+        heard.next = time + Float64(frames)
+        heard.frames += frames
+        if silentFrames == 0 {
+            heard.doubt = sampleRate / 4
+        } else if heldUp {
+            heard.doubt = min(heard.doubt, silentFrames + sampleRate / 10)
+        }
+        guard silentFrames >= heard.doubt, heard.frames >= sampleRate / 2 else { return }
+        heard.doubt = min(silentFrames * 2, silentFrames + sampleRate * 30)
+        Self.queue.async { [weak self] in
+            if #available(macOS 14.2, *) { self?.replaceTap(number) }
+        }
+    }
+
+    @discardableResult
+    private func deliver(_ input: UnsafePointer<AudioBufferList>) -> Int {
         heardBuffers &+= 1
         let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         guard let first = buffers.first, first.mNumberChannels > 0,
-              let left = first.mData?.assumingMemoryBound(to: Float.self) else { return }
+              let left = first.mData?.assumingMemoryBound(to: Float.self) else { return 0 }
         // The channels are either interleaved or in a buffer each.
         let stride = Int(first.mNumberChannels)
         let frames = Int(first.mDataByteSize) / MemoryLayout<Float>.size / stride
@@ -347,9 +504,13 @@ final class RemoteSpeaker {
             samples[frame * 2 + 1] = Int16(max(-1, min(1, r)) * 32767)
         }
         // Apps often keep playing silence; it need not be sent.
+        let before = silentFrames
         silentFrames = silent ? silentFrames + frames : 0
-        guard silentFrames < sampleRate / 2 else { return }
-        onSound(SoundPacket(sampleRate: sampleRate, samples: samples))
+        if before < sampleRate * 10, silentFrames >= sampleRate * 10 {
+            Self.queue.async { [weak self] in self?.rest() }
+        }
+        if silentFrames < sampleRate / 2 { onSound(SoundPacket(sampleRate: sampleRate, samples: samples)) }
+        return frames
     }
 
     // MARK: Core Audio
@@ -413,6 +574,104 @@ final class RemoteSpeaker {
 
     private static func error(_ message: String) -> NSError {
         NSError(domain: "WiredPad.sound", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+}
+
+/// The sound of all apps from ScreenCaptureKit, which macOS allows with the Screen Recording
+/// permission. It has no way to say which output a sound is for.
+@available(macOS 13, *)
+private final class ScreenSound: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    private let queue: DispatchQueue
+    private let onSound: (UnsafePointer<AudioBufferList>) -> Void
+    private let lock = NSLock()
+    private var stream: SCStream?
+    /// Counts the starts and stops, as each start takes a moment and may be overtaken.
+    private var turn = 0
+
+    init(queue: DispatchQueue, onSound: @escaping (UnsafePointer<AudioBufferList>) -> Void) {
+        self.queue = queue
+        self.onSound = onSound
+    }
+
+    func start() {
+        guard let mine = begin() else { return }
+        Task {
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                guard let display = content.displays.first else { return retry(mine) }
+                let configuration = SCStreamConfiguration()
+                configuration.capturesAudio = true
+                configuration.excludesCurrentProcessAudio = true
+                configuration.sampleRate = 48_000
+                configuration.channelCount = 2
+                // There is no stream without a picture, so it is as small and as rare as can be.
+                configuration.width = 2
+                configuration.height = 2
+                configuration.minimumFrameInterval = CMTime(value: 60, timescale: 1)
+                let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []),
+                                      configuration: configuration, delegate: self)
+                try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
+                guard keep(stream, for: mine) else { return }
+                try await stream.startCapture()
+                if !isCurrent(mine) { try? await stream.stopCapture() }
+            } catch {
+                linkLog.error("sound from the screen: \(error.localizedDescription, privacy: .public)")
+                retry(mine)
+            }
+        }
+    }
+
+    func stop() {
+        lock.lock()
+        turn += 1
+        let old = stream
+        stream = nil
+        lock.unlock()
+        if let old { Task { try? await old.stopCapture() } }
+    }
+
+    private func begin() -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        guard stream == nil else { return nil }
+        turn += 1
+        return turn
+    }
+
+    private func keep(_ new: SCStream, for start: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard start == turn else { return false }
+        stream = new
+        return true
+    }
+
+    private func isCurrent(_ start: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return start == turn
+    }
+
+    /// Starts again in a moment, unless something else has been wanted since that start.
+    private func retry(_ start: Int) {
+        lock.lock()
+        let current = start == turn
+        if current { stream = nil }
+        lock.unlock()
+        guard current else { return }
+        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+            if let self, isCurrent(start) { self.start() }
+        }
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .audio, buffer.isValid else { return }
+        try? buffer.withAudioBufferList { list, _ in onSound(list.unsafePointer) }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        linkLog.error("sound from the screen ended: \(error.localizedDescription, privacy: .public)")
+        lock.lock()
+        let mine = self.stream === stream ? turn : nil
+        lock.unlock()
+        if let mine { retry(mine) }
     }
 }
 

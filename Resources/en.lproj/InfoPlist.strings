@@ -1,4 +1,5 @@
 "NSScreenCaptureUsageDescription" = "WiredPad captures its virtual display so it can show the image on your iPad or iPhone.";
 "NSLocalNetworkUsageDescription" = "WiredPad uses the local network to connect your Mac to your iPad or iPhone over USB and Wi‑Fi.";
 "NSBluetoothAlwaysUsageDescription" = "WiredPad uses Bluetooth to notice quickly when your iPad or iPhone joins or leaves a Wi‑Fi network.";
+"NSMicrophoneUsageDescription" = "WiredPad takes the Mac’s sound to play it on your iPad or iPhone. The microphone itself is not used.";
 "NSFaceIDUsageDescription" = "WiredPad uses Face ID to approve SSH logins and sudo on your Mac with a key that stays on this device.";

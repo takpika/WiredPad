@@ -6,20 +6,20 @@
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-	<key>WiredPadDriverBundleIdentifier</key>
-	<string>$(WIREPAD_DRIVER_BUNDLE_ID)</string>
 	<key>CFBundleName</key>
 	<string>WiredPad Mac</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2</string>
+	<string>0.3</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>15.0</string>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>WiredPad uses Bluetooth to notice quickly when the iPad joins or leaves a Wi-Fi network.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_wiredpad._tcp</string>
@@ -29,13 +29,15 @@
 	<string>© 2026 takpika</string>
 	<key>NSIsTouchNative</key>
 	<true/>
-	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>WiredPad uses Bluetooth to notice quickly when the iPad joins or leaves a Wi-Fi network.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>WiredPad uses the local network to connect your Mac and iPad over USB and Wi-Fi.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>WiredPad takes the Mac's sound to play it on your iPad or iPhone. The microphone itself is not used.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>WiredPad captures its virtual display so it can show the image on your iPad.</string>
+	<key>WiredPadDriverBundleIdentifier</key>
+	<string>$(WIREPAD_DRIVER_BUNDLE_ID)</string>
 </dict>
 </plist>

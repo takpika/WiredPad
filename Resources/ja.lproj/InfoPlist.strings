@@ -1,4 +1,5 @@
 "NSScreenCaptureUsageDescription" = "仮想ディスプレイの映像をiPadやiPhoneへ表示するために画面収録を使用します。";
 "NSLocalNetworkUsageDescription" = "WiredPadはMacとiPadやiPhoneをUSBとWi‑Fiで接続するためにローカルネットワークを使用します。";
 "NSBluetoothAlwaysUsageDescription" = "iPadやiPhoneがWi‑Fiネットワークにつながったり離れたりしたことをすばやく知るためにBluetoothを使用します。";
+"NSMicrophoneUsageDescription" = "Macの音をiPadやiPhoneで鳴らすために使用します。マイクの音は使いません。";
 "NSFaceIDUsageDescription" = "このデバイスから出ない鍵で、MacのSSHログインとsudoをFace IDで承認するために使います。";

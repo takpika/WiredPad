@@ -7,7 +7,7 @@
 
 @interface CGVirtualDisplayDescriptor : NSObject
 - (void)setQueue:(dispatch_queue_t)queue;
-- (void)setTerminationHandler:(void (^)(id, id))handler;
+- (void)setTerminationHandler:(void (^)(void *, void *))handler;
 @end
 @interface CGVirtualDisplay : NSObject
 - (instancetype)initWithDescriptor:(CGVirtualDisplayDescriptor *)descriptor;
@@ -57,13 +57,16 @@ int WiredPadReplugDisplay(uint32_t displayID) {
 static id displaySettings(Class settingsClass, Class modeClass, uint32_t width, uint32_t height,
                           uint32_t logicalWidth, uint32_t logicalHeight, uint32_t refreshRate) {
     uint32_t transfer = heldDisplayHDR ? hdrTransferFunction : 0;
-    CGVirtualDisplayMode *mode = [(CGVirtualDisplayMode *)[modeClass alloc]
-                                  initWithWidth:width height:height refreshRate:refreshRate transferFunction:transfer];
-    CGVirtualDisplayMode *logicalMode = [(CGVirtualDisplayMode *)[modeClass alloc]
-                                         initWithWidth:logicalWidth height:logicalHeight refreshRate:refreshRate
-                                         transferFunction:transfer];
+    CGVirtualDisplayMode *(^mode)(uint32_t, uint32_t) = ^(uint32_t wide, uint32_t high) {
+        // Older versions of macOS know no transfer functions here.
+        if (![modeClass instancesRespondToSelector:@selector(initWithWidth:height:refreshRate:transferFunction:)]) {
+            return [(CGVirtualDisplayMode *)[modeClass alloc] initWithWidth:wide height:high refreshRate:refreshRate];
+        }
+        return [(CGVirtualDisplayMode *)[modeClass alloc] initWithWidth:wide height:high refreshRate:refreshRate
+                                                       transferFunction:transfer];
+    };
     id settings = [settingsClass new];
-    [settings setValue:@[mode, logicalMode] forKey:@"modes"];
+    [settings setValue:@[mode(width, height), mode(logicalWidth, logicalHeight)] forKey:@"modes"];
     [settings setValue:@1 forKey:@"hiDPI"];
     return settings;
 }
@@ -181,8 +184,8 @@ uint32_t WiredPadCreateDisplay(uint32_t width, uint32_t height, uint32_t screenW
         [descriptor setValue:[NSValue valueWithPoint:NSMakePoint(0.3127, 0.3290)] forKey:@"whitePoint"];
         dispatch_queue_t queue = dispatch_get_main_queue();
         [descriptor setQueue:queue];
-        void (^termination)(id, id) = ^(id _unused, id _display) {};
-        [descriptor setTerminationHandler:termination];
+        // Not all that macOS passes here are objects, so nothing may retain them.
+        [descriptor setTerminationHandler:^(void *_first, void *_second) {}];
 
         CGVirtualDisplay *display = nil;
         // For a moment after a display is destroyed, macOS refuses another with its serial number.

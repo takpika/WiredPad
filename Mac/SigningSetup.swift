@@ -118,6 +118,9 @@ enum SudoSetup {
 
     enum State { case off, on, stale }
 
+    /// Whether sudo here reads the file the module is named in.
+    static let isSupported: Bool = if #available(macOS 14, *) { true } else { false }
+
     /// Whether root's copy of the iPad's public key is there, which only a terminal can remove.
     static var hasInstalledKey: Bool { FileManager.default.fileExists(atPath: installedKey.path) }
 

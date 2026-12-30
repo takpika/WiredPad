@@ -1,5 +1,4 @@
 import CoreGraphics
-import CoreHID
 import Foundation
 import os
 
@@ -10,7 +9,7 @@ private let brightnessLog = Logger(subsystem: "WiredPad", category: "brightness"
 /// Apple's legacy display IDs (see `VirtualDisplay.m`); it looks the HID up by Apple's USB
 /// vendor ID, the display's product ID, the Monitor usage, and the display serial as eight
 /// hex digits in the HID serial number, then reads these elements.
-final class CoreBrightnessDevice: HIDVirtualDeviceDelegate, @unchecked Sendable {
+final class CoreBrightnessDevice: @unchecked Sendable {
     static let productID: UInt32 = 0x9227
     private static let brightnessReport: UInt8 = 1
     private static let macModeReport: UInt8 = 4
@@ -21,13 +20,13 @@ final class CoreBrightnessDevice: HIDVirtualDeviceDelegate, @unchecked Sendable 
     /// The iPad reports its brightness in steps of 0.05, so a closer value is its own rounding.
     private static let iPadRounding = 0.03
     /// The iPad answers a Mac change late and rounded; reports this soon after one are echoes.
-    private static let echoWindow: Duration = .seconds(1)
+    private static let echoWindow = 1.0
     private static let maximum: UInt16 = 1023
 
-    private let device: HIDVirtualDevice
+    private let device: VirtualHIDDevice
     private let lock = NSLock()
     private var level: Double = 0.5
-    private var lastMacChange: ContinuousClock.Instant?
+    private var lastMacChange: TimeInterval?
     private var macMode: UInt8 = 0
     private let onSet: (Double) -> Void
 
@@ -55,22 +54,27 @@ final class CoreBrightnessDevice: HIDVirtualDeviceDelegate, @unchecked Sendable 
             extra["DisplayIdentifier"] = displayUUID as NSString
             extra["kUSBContainerID"] = displayUUID as NSString
         }
-        let properties = HIDVirtualDevice.Properties(
+        let properties = VirtualHIDDevice.Properties(
             descriptor: descriptor,
             vendorID: 0x05AC,
             productID: Self.productID,
             product: "WiredPad Brightness",
-            manufacturer: "WiredPad",
             serialNumber: String(format: "%08lX", CGDisplaySerialNumber(displayID)),
-            extraProperties: extra
+            extra: extra
         )
-        guard let device = HIDVirtualDevice(properties: properties) else { return nil }
-        self.device = device
         self.onSet = onSet
+        // The device answers macOS for as long as it lives, so what it answers with is not this.
+        let answers = WeakBrightness()
+        guard let device = VirtualHIDDevice(properties, features: .init(
+            get: { id, _ in answers.target?.feature(id) ?? Data() },
+            set: { id, data in answers.target?.setFeature(id, data) }
+        )) else { return nil }
+        self.device = device
+        answers.target = self
     }
 
     func activate() async {
-        await device.activate(delegate: WeakHIDDelegate(self))
+        await device.activate()
     }
 
     /// Starts from the iPad's level without telling macOS.
@@ -84,7 +88,7 @@ final class CoreBrightnessDevice: HIDVirtualDeviceDelegate, @unchecked Sendable 
         guard value.isFinite else { return false }
         let clamped = min(1, max(0, value))
         lock.lock(); defer { lock.unlock() }
-        if let lastMacChange, ContinuousClock.now - lastMacChange < Self.echoWindow { return false }
+        if let lastMacChange, ProcessInfo.processInfo.systemUptime - lastMacChange < Self.echoWindow { return false }
         guard abs(clamped - level) >= Self.iPadRounding else { return false }
         level = clamped
         return true
@@ -95,7 +99,7 @@ final class CoreBrightnessDevice: HIDVirtualDeviceDelegate, @unchecked Sendable 
         lock.lock(); defer { lock.unlock() }
         guard abs(value - level) >= Self.writeBackTolerance else { return false }
         level = value
-        lastMacChange = .now
+        lastMacChange = ProcessInfo.processInfo.systemUptime
         return true
     }
 
@@ -105,10 +109,8 @@ final class CoreBrightnessDevice: HIDVirtualDeviceDelegate, @unchecked Sendable 
         brightnessLog.info("iPad changed to \(value, format: .fixed(precision: 3))")
         let raw = UInt16((currentLevel() * Double(Self.maximum)).rounded())
         do {
-            try await device.dispatchInputReport(
-                data: Data([Self.brightnessChangeReport, UInt8(truncatingIfNeeded: raw),
-                            UInt8(truncatingIfNeeded: raw >> 8)]),
-                timestamp: SuspendingClock().now)
+            try await device.send(Data([Self.brightnessChangeReport, UInt8(truncatingIfNeeded: raw),
+                                        UInt8(truncatingIfNeeded: raw >> 8)]))
         } catch {
             brightnessLog.error("input report failed: \(String(describing: error), privacy: .public)")
         }
@@ -129,16 +131,14 @@ final class CoreBrightnessDevice: HIDVirtualDeviceDelegate, @unchecked Sendable 
     }
 
     /// Feature payloads may arrive with or without their leading report ID.
-    private static func payload(_ data: Data, id: HIDReportID?, length: Int) -> (UInt8, [UInt8])? {
+    private static func payload(_ data: Data, id: UInt8?, length: Int) -> (UInt8, [UInt8])? {
         let bytes = [UInt8](data)
         if bytes.count == length + 1 { return (bytes[0], Array(bytes.dropFirst())) }
-        if bytes.count == length, let id { return (id.rawValue, bytes) }
+        if bytes.count == length, let id { return (id, bytes) }
         return nil
     }
 
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedSetReportRequestOfType type: HIDReportType,
-                          id: HIDReportID?, data: Data) async throws {
-        guard type == .feature else { return }
+    private func setFeature(_ id: UInt8?, _ data: Data) {
         if let (report, bytes) = Self.payload(data, id: id, length: 2), report == Self.brightnessReport {
             let raw = UInt16(bytes[0]) | UInt16(bytes[1]) << 8
             let value = min(1, Double(raw) / Double(Self.maximum))
@@ -158,18 +158,20 @@ final class CoreBrightnessDevice: HIDVirtualDeviceDelegate, @unchecked Sendable 
         }
     }
 
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedGetReportRequestOfType type: HIDReportType,
-                          id: HIDReportID?, maxSize: Int) async throws -> Data {
-        guard type == .feature, let report = id?.rawValue else { return Data() }
-        switch report {
+    private func feature(_ id: UInt8?) -> Data {
+        switch id {
         case Self.brightnessReport:
             let raw = UInt16((currentLevel() * Double(Self.maximum)).rounded())
             brightnessLog.debug("GET raw=\(raw)")
-            return Data([report, UInt8(truncatingIfNeeded: raw), UInt8(truncatingIfNeeded: raw >> 8)])
+            return Data([Self.brightnessReport, UInt8(truncatingIfNeeded: raw), UInt8(truncatingIfNeeded: raw >> 8)])
         case Self.macModeReport:
-            return Data([report, currentMacMode()])
+            return Data([Self.macModeReport, currentMacMode()])
         default:
             return Data()
         }
+    }
+
+    private final class WeakBrightness: @unchecked Sendable {
+        weak var target: CoreBrightnessDevice?
     }
 }

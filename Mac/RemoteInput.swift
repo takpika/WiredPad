@@ -16,9 +16,15 @@ final class RemoteInput: @unchecked Sendable {
     /// The last queued report; each waits for the one before, so they arrive in order.
     private var sending: Task<Void, Never>?
 
+    static let capsLock = 0x39
+    /// macOS overlooks caps lock when it is let go of within some 75 ms, as a slip of the finger.
+    /// A tap on glass is often that short.
+    static let capsLockHold = 0.1
+
     /// The keys now down on the Mac.
     private var pressed: Set<Int> = []
     private var globe = false
+    private var capsLockDownAt = 0.0
     /// Keys let go because the iPad fell silent. They stay up until they are pressed anew:
     /// what comes in after a stall is old news, and pressing them again would type them twice.
     private var lapsed: Set<Int> = []
@@ -53,16 +59,6 @@ final class RemoteInput: @unchecked Sendable {
         if let layoutObserver { DistributedNotificationCenter.default().removeObserver(layoutObserver) }
         coasting?.cancel()
         lapse?.cancel()
-    }
-
-    /// Gives a replaced driver a device of its own to match, as macOS's generic driver keeps
-    /// the old one.
-    @MainActor func remakeTrackpad() async {
-        trackpad = nil
-        try? await Task.sleep(nanoseconds: 1_000_000_000)
-        guard let device = CoreTrackpadDevice() else { return }
-        await device.activate()
-        trackpad = device
     }
 
     /// Lets go of everything, for when the iPad can no longer say that a key went up.
@@ -100,8 +96,16 @@ final class RemoteInput: @unchecked Sendable {
 
     private func press(_ keys: Set<Int>, globe: Bool) {
         if keys != pressed {
+            let now = ProcessInfo.processInfo.systemUptime
+            var wait = 0.0
+            if keys.contains(Self.capsLock) != pressed.contains(Self.capsLock) {
+                if keys.contains(Self.capsLock) { capsLockDownAt = now } else { wait = max(0, capsLockDownAt + Self.capsLockHold - now) }
+            }
             pressed = keys
-            enqueue { [keyboard] in try await keyboard?.send(keys) }
+            enqueue { [keyboard, wait] in
+                if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1e9)) }
+                try await keyboard?.send(keys)
+            }
         }
         if globe != self.globe {
             self.globe = globe
@@ -143,13 +147,10 @@ final class RemoteInput: @unchecked Sendable {
             guard x.isFinite, y.isFinite else { return }
             stopCoasting()
             scrolling = phase != .ended
-            enqueue {
-                try await trackpad.scroll(x: x * resolution, y: y * resolution,
-                                          phase: phase.deviceValue, momentum: .none)
-            }
+            scroll(x: x, y: y, phase: phase.deviceValue)
         case .scrollEnded(let velocityX, let velocityY):
             scrolling = false
-            enqueue { try await trackpad.scroll(x: 0, y: 0, phase: .ended, momentum: .none) }
+            scroll(x: 0, y: 0, phase: .ended)
             guard velocityX.isFinite, velocityY.isFinite else { return }
             coast(velocityX: max(-100, min(100, velocityX)), velocityY: max(-100, min(100, velocityY)))
         case .magnify(let amount, let phase):
@@ -159,11 +160,26 @@ final class RemoteInput: @unchecked Sendable {
         case .swipe(let vertical, let progress, let phase):
             guard progress.isFinite else { return }
             swiping = vertical
-            enqueue { try await trackpad.swipe(vertical: vertical, progress: progress, phase: phase.deviceValue) }
+            swipe(vertical: vertical, progress: progress, phase: phase)
         case .swipeEnded(let vertical, let progress, let velocity):
             swiping = nil
             guard progress.isFinite, velocity.isFinite else { return }
-            enqueue { try await trackpad.swipe(vertical: vertical, progress: progress, velocity: velocity, phase: .ended) }
+            swipe(vertical: vertical, progress: progress, velocity: velocity, phase: .ended)
+        }
+    }
+
+    private func swipe(vertical: Bool, progress: Double, velocity: Double = 0, phase: GesturePhase) {
+        enqueue { [trackpad] in
+            try await trackpad?.swipe(vertical: vertical, progress: progress, velocity: velocity, phase: phase.deviceValue)
+        }
+    }
+
+    /// Inches the fingers moved right and down, or would have, had they gone on.
+    private func scroll(x: Double, y: Double, phase: CoreTrackpadDevice.Phase = .none,
+                        momentum: CoreTrackpadDevice.Momentum = .none) {
+        enqueue { [trackpad] in
+            let resolution = CoreTrackpadDevice.resolution
+            try await trackpad?.scroll(x: x * resolution, y: y * resolution, phase: phase, momentum: momentum)
         }
     }
 
@@ -187,17 +203,16 @@ final class RemoteInput: @unchecked Sendable {
         let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
         timer.schedule(deadline: .now() + 1.0 / 120, repeating: 1.0 / 120, leeway: .milliseconds(1))
         timer.setEventHandler { [weak self] in
-            guard let self, let trackpad = self.trackpad else { return }
+            guard let self else { return }
             let now = ProcessInfo.processInfo.systemUptime
             let left = exp(-(now - last) / slowdown)
             last = now
-            let distance = slowdown * (1 - left) * CoreTrackpadDevice.resolution
+            let distance = slowdown * (1 - left)
             let x = velocity.dx * distance, y = velocity.dy * distance
             velocity = CGVector(dx: velocity.dx * left, dy: velocity.dy * left)
             guard hypot(velocity.dx, velocity.dy) > slowest else { return self.stopCoasting() }
-            let momentum: CoreTrackpadDevice.Momentum = self.coastBegan ? .changed : .began
+            self.scroll(x: x, y: y, momentum: self.coastBegan ? .changed : .began)
             self.coastBegan = true
-            self.enqueue { try await trackpad.scroll(x: x, y: y, phase: .none, momentum: momentum) }
         }
         coasting = timer
         timer.resume()
@@ -208,7 +223,7 @@ final class RemoteInput: @unchecked Sendable {
         coasting = nil
         guard coastBegan else { return }
         coastBegan = false
-        enqueue { [trackpad] in try await trackpad?.scroll(x: 0, y: 0, phase: .none, momentum: .ended) }
+        scroll(x: 0, y: 0, momentum: .ended)
     }
 
     private func enqueue(_ report: @escaping () async throws -> Void) {

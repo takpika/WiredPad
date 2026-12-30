@@ -10,8 +10,9 @@ enum AudioDriver {
         return translate(identifier, kAudioHardwarePropertyTranslateBundleIDToPlugIn)
     }
 
-    /// Shows the device with this "uid" and "name", or none for an empty dictionary.
-    static func show(_ device: [String: String], on driver: AudioObjectID) -> OSStatus {
+    /// Shows the device with this "uid" and "name", or none for an empty dictionary. With "input"
+    /// WiredPad can record from the device what is played to it.
+    static func show(_ device: [String: Any], on driver: AudioObjectID) -> OSStatus {
         var address = AudioObjectPropertyAddress(mSelector: 0x7770_6476 /* wpdv */, mScope: kAudioObjectPropertyScopeGlobal,
                                                  mElement: kAudioObjectPropertyElementMain)
         var value = device as CFPropertyList

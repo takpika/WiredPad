@@ -7,17 +7,25 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		1F75E0E9803B94E05ADDD486 /* WiredPadDevices.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7C69AC9EF657358293B46F13 /* WiredPadDevices.cpp */; };
 		252501BA73B4F3091BF4D98C /* DriverKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C3E6AD346315B759E408F0DE /* DriverKit.framework */; };
+		319BEFAFBE29ED373699BB4B /* WiredPadDevices.iig in Sources */ = {isa = PBXBuildFile; fileRef = D8A9B1CD7603F54911FAE318 /* WiredPadDevices.iig */; };
 		8FDD38F7119CCF47BC2D6FD8 /* WiredPadTouchDriver.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D91B7A5709B744412C361179 /* WiredPadTouchDriver.cpp */; };
 		904CCFBC1181C24DF6BA272C /* HIDDriverKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6DD251D5B668DA61F8DA843D /* HIDDriverKit.framework */; };
+		938EE6FC237E75217F2B58F7 /* WiredPadDevice.iig in Sources */ = {isa = PBXBuildFile; fileRef = 25402EC4AFD10FEACECBC565 /* WiredPadDevice.iig */; };
+		9C132ACF2D047A4BA08EEFB9 /* WiredPadDeviceClient.iig in Sources */ = {isa = PBXBuildFile; fileRef = 6E2BA08408DEF6883B32BE3E /* WiredPadDeviceClient.iig */; };
 		CAA47A9E9623FB8C1C6E4438 /* WiredPadTouchDriver.iig in Sources */ = {isa = PBXBuildFile; fileRef = 7018E45C38DE0F9CC58483E9 /* WiredPadTouchDriver.iig */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		25402EC4AFD10FEACECBC565 /* WiredPadDevice.iig */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.iig; path = WiredPadDevice.iig; sourceTree = "<group>"; };
 		6DD251D5B668DA61F8DA843D /* HIDDriverKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = HIDDriverKit.framework; sourceTree = "<group>"; };
+		6E2BA08408DEF6883B32BE3E /* WiredPadDeviceClient.iig */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.iig; path = WiredPadDeviceClient.iig; sourceTree = "<group>"; };
 		7018E45C38DE0F9CC58483E9 /* WiredPadTouchDriver.iig */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.iig; path = WiredPadTouchDriver.iig; sourceTree = "<group>"; };
+		7C69AC9EF657358293B46F13 /* WiredPadDevices.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = WiredPadDevices.cpp; sourceTree = "<group>"; };
 		BC5BA7F87C415D6DB5C88BAF /* WiredPadTouchDriver.dext */ = {isa = PBXFileReference; explicitFileType = "wrapper.driver-extension"; includeInIndex = 0; path = WiredPadTouchDriver.dext; sourceTree = BUILT_PRODUCTS_DIR; };
 		C3E6AD346315B759E408F0DE /* DriverKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = DriverKit.framework; sourceTree = "<group>"; };
+		D8A9B1CD7603F54911FAE318 /* WiredPadDevices.iig */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.iig; path = WiredPadDevices.iig; sourceTree = "<group>"; };
 		D91B7A5709B744412C361179 /* WiredPadTouchDriver.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = WiredPadTouchDriver.cpp; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -37,6 +45,10 @@
 		1487F94AE9F206DA37B5A05B = {
 			isa = PBXGroup;
 			children = (
+				25402EC4AFD10FEACECBC565 /* WiredPadDevice.iig */,
+				6E2BA08408DEF6883B32BE3E /* WiredPadDeviceClient.iig */,
+				7C69AC9EF657358293B46F13 /* WiredPadDevices.cpp */,
+				D8A9B1CD7603F54911FAE318 /* WiredPadDevices.iig */,
 				D91B7A5709B744412C361179 /* WiredPadTouchDriver.cpp */,
 				7018E45C38DE0F9CC58483E9 /* WiredPadTouchDriver.iig */,
 				6B8D0419C1FFC042FBC81FC4 /* Frameworks */,
@@ -117,6 +129,10 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				938EE6FC237E75217F2B58F7 /* WiredPadDevice.iig in Sources */,
+				9C132ACF2D047A4BA08EEFB9 /* WiredPadDeviceClient.iig in Sources */,
+				1F75E0E9803B94E05ADDD486 /* WiredPadDevices.cpp in Sources */,
+				319BEFAFBE29ED373699BB4B /* WiredPadDevices.iig in Sources */,
 				8FDD38F7119CCF47BC2D6FD8 /* WiredPadTouchDriver.cpp in Sources */,
 				CAA47A9E9623FB8C1C6E4438 /* WiredPadTouchDriver.iig in Sources */,
 			);
@@ -160,8 +176,9 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGNING_ALLOWED = NO;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 37;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				DRIVERKIT_DEPLOYMENT_TARGET = 27.2;
+				DRIVERKIT_DEPLOYMENT_TARGET = 21.0;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -172,6 +189,8 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				"LLVM_TARGET_TRIPLE_OS_VERSION[arch=arm64]" = driverkit20.0;
+				"LLVM_TARGET_TRIPLE_OS_VERSION[arch=x86_64]" = driverkit19.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -179,6 +198,7 @@
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
+				WIREPAD_APP_IDENTIFIER = "";
 				WIREPAD_BUNDLE_PREFIX = com.example.wiredpad;
 			};
 			name = Release;
@@ -239,8 +259,9 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGNING_ALLOWED = NO;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 37;
 				DEBUG_INFORMATION_FORMAT = dwarf;
-				DRIVERKIT_DEPLOYMENT_TARGET = 27.2;
+				DRIVERKIT_DEPLOYMENT_TARGET = 21.0;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -257,6 +278,8 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				"LLVM_TARGET_TRIPLE_OS_VERSION[arch=arm64]" = driverkit20.0;
+				"LLVM_TARGET_TRIPLE_OS_VERSION[arch=x86_64]" = driverkit19.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -265,6 +288,7 @@
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
+				WIREPAD_APP_IDENTIFIER = "";
 				WIREPAD_BUNDLE_PREFIX = com.example.wiredpad;
 			};
 			name = Debug;

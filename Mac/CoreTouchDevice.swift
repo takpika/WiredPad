@@ -1,48 +1,35 @@
 import CoreGraphics
-import CoreHID
 import Foundation
 
-/// A virtual HID device keeps its delegate for as long as it lives, and the device stays in
-/// the system until it is freed. Handing it this instead of the owner breaks that cycle, so a
-/// device dropped by its owner leaves the system.
-final class WeakHIDDelegate: HIDVirtualDeviceDelegate, @unchecked Sendable {
-    private weak var target: (AnyObject & HIDVirtualDeviceDelegate)?
+/// The fingers on the iPad's screen, as those on a touchscreen. The driver passes them on on any
+/// macOS, but only from macOS 27 on do they reach apps.
+final class CoreTouchDevice: @unchecked Sendable {
+    static let isUseful: Bool = if #available(macOS 27, *) { true } else { false }
 
-    init(_ target: AnyObject & HIDVirtualDeviceDelegate) { self.target = target }
-
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedSetReportRequestOfType type: HIDReportType,
-                          id: HIDReportID?, data: Data) async throws {
-        try await target?.hidVirtualDevice(device, receivedSetReportRequestOfType: type, id: id, data: data)
-    }
-
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedGetReportRequestOfType type: HIDReportType,
-                          id: HIDReportID?, maxSize: Int) async throws -> Data {
-        try await target?.hidVirtualDevice(device, receivedGetReportRequestOfType: type, id: id,
-                                           maxSize: maxSize) ?? Data()
-    }
-}
-
-final class CoreTouchDevice: HIDVirtualDeviceDelegate, @unchecked Sendable {
-    private let device: HIDVirtualDevice
+    private let device: VirtualHIDDevice
 
     init?(displayID: UInt32) {
         let displayIdentifier = WiredPadCopyDisplayUUID(displayID).map { String(cString: $0) }
         NSLog("WiredPad display %u UUID %@", displayID, displayIdentifier ?? "unavailable")
-        let properties = HIDVirtualDevice.Properties(
+        let properties = VirtualHIDDevice.Properties(
             descriptor: WiredPadTouchReportDescriptor() as Data,
             vendorID: 0x5750,
             productID: 1,
             product: "WiredPad 10-point Touchscreen",
-            manufacturer: "WiredPad",
             serialNumber: displayIdentifier ?? "1",
-            extraProperties: ["CGDirectDisplayID": NSNumber(value: displayID)]
+            extra: ["CGDirectDisplayID": NSNumber(value: displayID)]
         )
-        guard let device = HIDVirtualDevice(properties: properties) else { return nil }
+        let features = VirtualHIDDevice.Features(get: { id, maxSize in
+            // Report 1's feature field advertises the maximum contact count.
+            NSLog("WiredPad HID get report id=%@ maxSize=%d", String(describing: id), maxSize)
+            return maxSize >= 2 ? Data([1, 10]) : Data()
+        })
+        guard let device = VirtualHIDDevice(properties, features: features) else { return nil }
         self.device = device
     }
 
     func activate() async {
-        await device.activate(delegate: WeakHIDDelegate(self))
+        await device.activate()
     }
 
     func send(_ points: [TouchPoint]) async throws {
@@ -60,38 +47,28 @@ final class CoreTouchDevice: HIDVirtualDeviceDelegate, @unchecked Sendable {
             report[offset + 5] = UInt8(truncatingIfNeeded: y >> 8)
             report[61] += 1
         }
-        try await device.dispatchInputReport(data: Data(report), timestamp: SuspendingClock().now)
-    }
-
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedSetReportRequestOfType type: HIDReportType, id: HIDReportID?, data: Data) async throws {}
-
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedGetReportRequestOfType type: HIDReportType, id: HIDReportID?, maxSize: Int) async throws -> Data {
-        // Report 1's feature field advertises the maximum contact count.
-        NSLog("WiredPad HID get report type=%@ id=%@ maxSize=%d", String(describing: type), String(describing: id), maxSize)
-        guard type == .feature, maxSize >= 2 else { return Data() }
-        return Data([1, 10])
+        try await device.send(Data(report))
     }
 }
 
 /// The Pencil, on a device of its own. The touch driver matches it too and hands WindowServer
 /// tablet events with the Pencil's pressure and tilt.
-final class CorePenDevice: HIDVirtualDeviceDelegate, @unchecked Sendable {
-    private let device: HIDVirtualDevice
+final class CorePenDevice: @unchecked Sendable {
+    private let device: VirtualHIDDevice
 
     init?() {
-        let properties = HIDVirtualDevice.Properties(
+        let properties = VirtualHIDDevice.Properties(
             descriptor: WiredPadPenReportDescriptor() as Data,
             vendorID: 0x5750,
             productID: 3,
-            product: "WiredPad Pencil",
-            manufacturer: "WiredPad"
+            product: "WiredPad Pencil"
         )
-        guard let device = HIDVirtualDevice(properties: properties) else { return nil }
+        guard let device = VirtualHIDDevice(properties) else { return nil }
         self.device = device
     }
 
     func activate() async {
-        await device.activate(delegate: WeakHIDDelegate(self))
+        await device.activate()
     }
 
     /// Report 2: the Pencil's position, pressure, and tilt. `screen` is the display's rectangle
@@ -118,23 +95,17 @@ final class CorePenDevice: HIDVirtualDeviceDelegate, @unchecked Sendable {
             [UInt8(truncatingIfNeeded: pressure), UInt8(truncatingIfNeeded: pressure >> 8),
              tilt(cos(azimuth)), tilt(sin(azimuth)),
              UInt8(truncatingIfNeeded: twist), UInt8(truncatingIfNeeded: twist >> 8)]
-        try await device.dispatchInputReport(data: Data(report), timestamp: SuspendingClock().now)
+        try await device.send(Data(report))
     }
 
     /// Report 3: a double tap on the side of the Pencil.
     func sendDoubleTap() async throws {
-        try await device.dispatchInputReport(data: Data([3, 1]), timestamp: SuspendingClock().now)
-    }
-
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedSetReportRequestOfType type: HIDReportType, id: HIDReportID?, data: Data) async throws {}
-
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedGetReportRequestOfType type: HIDReportType, id: HIDReportID?, maxSize: Int) async throws -> Data {
-        Data()
+        try await device.send(Data([3, 1]))
     }
 }
 
-final class CoreVolumeDevice: HIDVirtualDeviceDelegate, @unchecked Sendable {
-    private let device: HIDVirtualDevice
+final class CoreVolumeDevice: @unchecked Sendable {
+    private let device: VirtualHIDDevice
 
     init?() {
         let descriptor = Data([
@@ -149,32 +120,23 @@ final class CoreVolumeDevice: HIDVirtualDeviceDelegate, @unchecked Sendable {
             0x75, 0x06, 0x95, 0x01, 0x81, 0x03,
             0xC0
         ])
-        let properties = HIDVirtualDevice.Properties(
+        let properties = VirtualHIDDevice.Properties(
             descriptor: descriptor,
             vendorID: 0x5750,
             productID: 2,
-            product: "WiredPad Volume Keys",
-            manufacturer: "WiredPad"
+            product: "WiredPad Volume Keys"
         )
-        guard let device = HIDVirtualDevice(properties: properties) else { return nil }
+        guard let device = VirtualHIDDevice(properties) else { return nil }
         self.device = device
     }
 
     func activate() async {
-        await device.activate(delegate: WeakHIDDelegate(self))
+        await device.activate()
     }
 
     func send(_ direction: Int) async throws {
         guard direction == 1 || direction == -1 else { return }
-        try await device.dispatchInputReport(
-            data: Data([2, direction == 1 ? 1 : 2]), timestamp: SuspendingClock().now
-        )
-        try await device.dispatchInputReport(data: Data([2, 0]), timestamp: SuspendingClock().now)
-    }
-
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedSetReportRequestOfType type: HIDReportType, id: HIDReportID?, data: Data) async throws {}
-
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedGetReportRequestOfType type: HIDReportType, id: HIDReportID?, maxSize: Int) async throws -> Data {
-        Data()
+        try await device.send(Data([2, direction == 1 ? 1 : 2]))
+        try await device.send(Data([2, 0]))
     }
 }

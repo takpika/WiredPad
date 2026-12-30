@@ -3,7 +3,7 @@ options:
   bundleIdPrefix: com.example.wiredpad
   developmentLanguage: en
   deploymentTarget:
-    macOS: "15.0"
+    macOS: "12.0"
     iOS: "17.0"
 settings:
   base:
@@ -26,8 +26,14 @@ targets:
         WIREPAD_DRIVER_BUNDLE_ID: "$(PRODUCT_BUNDLE_IDENTIFIER).driver"
         INFOPLIST_FILE: Mac/Info.plist
         SWIFT_OBJC_BRIDGING_HEADER: Mac/WiredPadMac-Bridging-Header.h
-        CODE_SIGN_ENTITLEMENTS: Mac/WiredPadMac-HID.entitlements
+        CODE_SIGN_ENTITLEMENTS: Mac/WiredPadMac.entitlements
         ENABLE_APP_SANDBOX: NO
+        # Xcode 27 takes no deployment target below 12.0, but its compilers and linker do.
+        # build-bundled-app.sh writes the same into the Info.plist.
+        "LLVM_TARGET_TRIPLE_OS_VERSION[arch=x86_64]": macos10.15
+        "LLVM_TARGET_TRIPLE_OS_VERSION[arch=arm64]": macos11.0
+        "SWIFT_DEPLOYMENT_TARGET[arch=x86_64]": "10.15"
+        "SWIFT_DEPLOYMENT_TARGET[arch=arm64]": "11.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   WiredPadPad:
     type: application

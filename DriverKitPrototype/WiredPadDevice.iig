@@ -1,0 +1,16 @@
+#include <HIDDriverKit/IOUserHIDDevice.iig>
+
+/// An input device as the app described it.
+class WiredPadDevice : public IOUserHIDDevice
+{
+public:
+    virtual bool init() override;
+    virtual void free() override;
+    virtual bool handleStart(IOService *provider) override LOCALONLY;
+    virtual OSDictionary *newDeviceDescription() override LOCALONLY;
+    virtual OSData *newReportDescriptor() override LOCALONLY;
+    virtual kern_return_t getReport(IOMemoryDescriptor *report, IOHIDReportType reportType, IOOptionBits options,
+                                    uint32_t completionTimeout, OSAction *action) override LOCALONLY;
+    virtual kern_return_t setReport(IOMemoryDescriptor *report, IOHIDReportType reportType, IOOptionBits options,
+                                    uint32_t completionTimeout, OSAction *action) override LOCALONLY;
+};

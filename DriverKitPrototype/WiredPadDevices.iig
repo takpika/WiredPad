@@ -1,0 +1,11 @@
+#include <DriverKit/IOService.iig>
+#include <DriverKit/IOUserClient.iig>
+
+/// There for as long as the driver is on. The Mac app opens it to have input devices made, which
+/// macOS then takes for the driver's own: the user has allowed the driver, and nothing else is asked.
+class WiredPadDevices : public IOService
+{
+public:
+    virtual kern_return_t Start(IOService *provider) override;
+    virtual kern_return_t NewUserClient(uint32_t type, IOUserClient **userClient) override;
+};

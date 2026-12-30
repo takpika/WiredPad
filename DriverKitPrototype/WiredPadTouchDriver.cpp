@@ -6,6 +6,7 @@
 #include <DriverKit/OSString.h>
 #include <HIDDriverKit/IOHIDEventServiceKeys.h>
 #include <HIDDriverKit/IOHIDDigitizerStructs.h>
+#include <os/log.h>
 #include <string.h>
 
 struct WiredPadTouchDriver_IVars {
@@ -39,8 +40,6 @@ public:
     static IOHIDEvent *vendorDefinedEvent(uint64_t timestamp, uint32_t usagePage, uint32_t usage,
                                           uint32_t version, uint8_t *data, uint32_t length,
                                           uint32_t options);
-    static IOHIDEvent *scrollEventWithFixed(uint64_t timestamp, IOFixed x, IOFixed y, IOFixed z,
-                                            uint32_t options);
     void setIntegerValue(uint32_t field, uint64_t value);
     void setFixedValue(uint32_t field, IOFixed value);
     void appendChild(IOHIDEvent *child);
@@ -143,6 +142,7 @@ constexpr uint64_t genericGestureTap = 0;
 // The trackpad's events. An event's options hold its phase from bit 24 and, for a scroll, its
 // momentum from bit 28.
 constexpr uint32_t phaseShift = 24, momentumShift = 28;
+constexpr uint32_t eventTypeScroll = 6, fieldScrollX = 0x60000, fieldScrollY = 0x60001;
 constexpr uint32_t eventTypeScale = 7, fieldScaleZ = 0x70002;
 constexpr uint32_t eventTypeVelocity = 9, fieldVelocityX = 0x90000, fieldVelocityY = 0x90001;
 constexpr uint32_t eventTypeDockSwipe = 23;
@@ -174,9 +174,11 @@ void WiredPadTouchDriver::handleTrackpad(uint64_t timestamp, uint8_t *report, ui
         return;
     case 5:
         if (reportLength < 11) return;
-        if (IOHIDEvent *scroll = IOHIDEvent::scrollEventWithFixed(
-                timestamp, read32(data + 2), read32(data + 6), 0,
+        if (IOHIDEvent *scroll = IOHIDEvent::withType(
+                eventTypeScroll, timestamp, 0,
                 (uint32_t(data[0]) << phaseShift) | (uint32_t(data[1]) << momentumShift))) {
+            scroll->setFixedValue(fieldScrollX, read32(data + 2));
+            scroll->setFixedValue(fieldScrollY, read32(data + 6));
             dispatchEvent(scroll);
             scroll->release();
         }
@@ -379,7 +381,7 @@ bool WiredPadTouchDriver::handleStart(IOService *provider) {
     properties->setObject(kIOHIDEventDriverHandlesReport, kOSBooleanTrue);
     const kern_return_t result = SetProperties(properties);
     properties->release();
-    IOLog("WiredPadTouchDriver handleStart SetProperties=0x%x\n", result);
+    os_log(OS_LOG_DEFAULT, "WiredPadTouchDriver handleStart SetProperties=0x%x", result);
     return result == kIOReturnSuccess && super::handleStart(provider);
 }
 
@@ -399,9 +401,9 @@ void WiredPadTouchDriver::handleReport(uint64_t timestamp, uint8_t *report,
             SetProperties(properties);
             properties->release();
         }
-        IOLog("WiredPadTouchDriver report=%u length=%u type=%u id=%u first=%u\n",
-              state->reportCount, reportLength, type, reportID,
-              report && reportLength ? report[0] : 0);
+        os_log(OS_LOG_DEFAULT, "WiredPadTouchDriver report=%u length=%u type=%u id=%u first=%u",
+               state->reportCount, reportLength, type, reportID,
+               report && reportLength ? report[0] : 0);
     }
     if (type == kIOHIDReportTypeInput && reportID == 2 && report) {
         handlePen(timestamp, report, reportLength);
@@ -466,8 +468,8 @@ void WiredPadTouchDriver::handleReport(uint64_t timestamp, uint8_t *report,
             }
         }
         if (state->dispatchCount <= 16 || result != kIOReturnSuccess) {
-            IOLog("WiredPadTouchDriver dispatch=%u contacts=%u result=0x%x\n",
-                  state->dispatchCount, touchCount, result);
+            os_log(OS_LOG_DEFAULT, "WiredPadTouchDriver dispatch=%u contacts=%u result=0x%x",
+                   state->dispatchCount, touchCount, result);
         }
     }
 }

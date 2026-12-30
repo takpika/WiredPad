@@ -260,6 +260,8 @@ final class WireSession {
     var onMessage: ((UInt8, Data) -> Void)?
     /// Called on `queue` whenever links come and go.
     var onLinksChanged: ((LinkStatus) -> Void)?
+    /// Called on `queue` when the other side has ended the session.
+    var onGoodbye: (() -> Void)?
 
     private final class Attached {
         let link: WireLink
@@ -323,6 +325,8 @@ final class WireSession {
     private(set) var resentPackets = 0
     private(set) var duplicatePackets = 0
 
+    /// How long a session that lost its last link waits for a new one, on both sides.
+    static let patience: TimeInterval = 30
     static let linkTimeout: TimeInterval = 1.2
     /// A path across the internet can pause for seconds and still go on.
     static let remoteLinkTimeout: TimeInterval = 10
@@ -478,6 +482,19 @@ final class WireSession {
         link?.sendLoose(type, payload)
     }
 
+    /// Ends the session on both sides. Call on `queue`.
+    func end() {
+        guard !invalidated else { return }
+        onMessage = nil
+        onLinksChanged = nil
+        // A link that is closed drops what it has not written yet. On a call, that can be video.
+        for entry in links {
+            entry.link.send(Wire.packet(.goodbye, Data()))
+            (entry.link as? NetworkLink)?.sendLoose(.goodbye, Data())
+        }
+        queue.asyncAfter(deadline: .now() + 0.2) { self.invalidate() }
+    }
+
     /// Closes every link and stops the session. Call on `queue`.
     func invalidate() {
         invalidated = true
@@ -524,6 +541,8 @@ final class WireSession {
             entry.lastPong = now
             entry.roundTrips.append((now, now - TimeInterval(bitPattern: sent)))
             entry.roundTrips.removeAll { now - $0.time > 2 }
+        case WireType.goodbye.rawValue:
+            onGoodbye?()
         case WireType.ack.rawValue, WireType.heartbeat.rawValue:
             if let seq = WireFraming.readUInt64(data) { acknowledge(upTo: seq) }
         default:

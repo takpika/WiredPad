@@ -4,9 +4,17 @@ options:
 settings:
   base:
     SDKROOT: driverkit
-    DRIVERKIT_DEPLOYMENT_TARGET: '27.2'
+    # One driver for every macOS from 10.15, the first with driver extensions. Xcode 27 takes no
+    # deployment target below macOS 12's, but its compilers and linker do.
+    DRIVERKIT_DEPLOYMENT_TARGET: '21.0'
+    "LLVM_TARGET_TRIPLE_OS_VERSION[arch=x86_64]": driverkit19.0
+    "LLVM_TARGET_TRIPLE_OS_VERSION[arch=arm64]": driverkit20.0
     CODE_SIGNING_ALLOWED: NO
+    # One more whenever the driver changes: macOS and the app tell an older one by it.
+    CURRENT_PROJECT_VERSION: '37'
     WIREPAD_BUNDLE_PREFIX: com.example.wiredpad
+    # Team ID and bundle ID of the app a development driver works for.
+    WIREPAD_APP_IDENTIFIER: ''
 targets:
   WiredPadTouchDriver:
     type: driver-extension
@@ -14,6 +22,10 @@ targets:
     sources:
       - path: WiredPadTouchDriver.iig
       - path: WiredPadTouchDriver.cpp
+      - path: WiredPadDevices.iig
+      - path: WiredPadDeviceClient.iig
+      - path: WiredPadDevice.iig
+      - path: WiredPadDevices.cpp
     settings:
       base:
         SDKROOT: driverkit

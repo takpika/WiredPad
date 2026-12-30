@@ -47,6 +47,8 @@ enum WireType: UInt8 {
     /// Filler the receiver ignores. It keeps a standby link's radio and TCP connection
     /// busy enough to take over without a stall.
     case padding = 27
+    /// No payload: the session is over, so there is nothing to wait for. WiredPad 0.2 leaves this out.
+    case goodbye = 28
 
     // Wireless pairing by numeric comparison.
     case pairStart = 30
@@ -74,6 +76,8 @@ enum WireType: UInt8 {
     case heldKeys = 51
     /// iPad to Mac, a `TrackpadEvent`.
     case trackpad = 52
+    /// Mac to iPad, one byte: 1 while caps lock is on.
+    case capsLock = 53
 
     // The iPad as a sound output of the Mac.
     /// Mac to iPad, one byte: 1 while the iPad is the Mac's chosen sound output, when its

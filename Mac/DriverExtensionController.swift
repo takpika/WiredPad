@@ -25,9 +25,12 @@ final class DriverExtensionController: NSObject, ObservableObject, OSSystemExten
     }
 
     @Published private(set) var state = State.unknown
-    @Published private(set) var status = L10n.tr("driver.status.inactive")
-    /// Runs once a new driver is active, for touch devices made before it to be made again.
-    var onActivated: (() -> Void)?
+    /// Why macOS did not take the driver the last time.
+    @Published private(set) var failure: String?
+    /// Runs once a new driver is active, with its version, for the app to change over to it.
+    var onActivated: ((String) -> Void)?
+    private var hasChangedOver = false
+    private var hasUpdated = false
     /// The request that asks for the driver's state, while it runs. Its answers are not those of
     /// an activation.
     private var propertiesRequest: OSSystemExtensionRequest?
@@ -38,7 +41,7 @@ final class DriverExtensionController: NSObject, ObservableObject, OSSystemExten
             .appendingPathComponent("\(Self.identifier).dext", isDirectory: true)
     }
 
-    var isBundled: Bool { FileManager.default.fileExists(atPath: bundledURL.path) }
+    private var isBundled: Bool { FileManager.default.fileExists(atPath: bundledURL.path) }
 
     private var bundledVersion: String? {
         Bundle(url: bundledURL)?.object(forInfoDictionaryKey: "CFBundleVersion") as? String
@@ -50,6 +53,7 @@ final class DriverExtensionController: NSObject, ObservableObject, OSSystemExten
             state = .notBundled
             return
         }
+        guard #available(macOS 12, *) else { return lookForDriver() }
         guard propertiesRequest == nil else { return }
         let request = OSSystemExtensionRequest.propertiesRequest(forExtensionWithIdentifier: Self.identifier,
                                                                  queue: .main)
@@ -58,13 +62,23 @@ final class DriverExtensionController: NSObject, ObservableObject, OSSystemExten
         OSSystemExtensionManager.shared.submitRequest(request)
     }
 
+    /// Before macOS 12 nothing tells the driver's state, only whether one is at work.
+    private func lookForDriver() {
+        if let atWork = VirtualHIDDevice.driverVersion {
+            // One that was replaced and is still there stays until the Mac starts again.
+            state = atWork == bundledVersion ? .on : hasChangedOver ? .rebootNeeded : .outdated
+            if state == .outdated { update() }
+        } else if state != .awaitingApproval, state != .rebootNeeded {
+            state = .off
+        }
+    }
+
     func activate() {
         guard isBundled else {
             state = .notBundled
-            status = L10n.tr("driver.error.notbundled")
             return
         }
-        status = L10n.tr("driver.status.requesting")
+        failure = nil
         let request = OSSystemExtensionRequest.activationRequest(
             forExtensionWithIdentifier: Self.identifier,
             queue: .main
@@ -73,12 +87,16 @@ final class DriverExtensionController: NSObject, ObservableObject, OSSystemExten
         OSSystemExtensionManager.shared.submitRequest(request)
     }
 
+    @available(macOS 12, *)
     func request(_ request: OSSystemExtensionRequest, foundProperties properties: [OSSystemExtensionProperties]) {
         guard request === propertiesRequest else { return }
         propertiesRequest = nil
         let present = properties.filter { !$0.isUninstalling }
         if let enabled = present.first(where: \.isEnabled) {
             state = bundledVersion.map { $0 == enabled.bundleVersion } ?? true ? .on : .outdated
+            // The app may have quit before it could change over.
+            if state == .on, let atWork = VirtualHIDDevice.driverVersion, atWork != bundledVersion { changeOver() }
+            if state == .outdated { update() }
         } else if present.contains(where: \.isAwaitingUserApproval) {
             state = .awaitingApproval
         } else {
@@ -86,9 +104,22 @@ final class DriverExtensionController: NSObject, ObservableObject, OSSystemExten
         }
     }
 
+    /// A driver that was allowed once may be replaced without asking the user again. Nothing on the iPad
+    /// works the Mac before that, so it is not left to the user. The button remains for when it fails.
+    private func update() {
+        guard !hasUpdated else { return }
+        hasUpdated = true
+        activate()
+    }
+
+    private func changeOver() {
+        guard !hasChangedOver, let bundledVersion else { return }
+        hasChangedOver = true
+        onActivated?(bundledVersion)
+    }
+
     func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {
         state = .awaitingApproval
-        status = L10n.tr("driver.status.approval")
     }
 
     func request(_ request: OSSystemExtensionRequest, didFinishWithResult result: OSSystemExtensionRequest.Result) {
@@ -99,13 +130,12 @@ final class DriverExtensionController: NSObject, ObservableObject, OSSystemExten
         switch result {
         case .completed:
             state = .on
-            status = L10n.tr("driver.status.active")
-            onActivated?()
+            hasChangedOver = false
+            changeOver()
         case .willCompleteAfterReboot:
             state = .rebootNeeded
-            status = L10n.tr("driver.status.reboot")
         @unknown default:
-            status = L10n.tr("driver.status.result", result.rawValue)
+            refresh()
         }
     }
 
@@ -114,7 +144,11 @@ final class DriverExtensionController: NSObject, ObservableObject, OSSystemExten
             propertiesRequest = nil
             return
         }
-        status = L10n.tr("driver.error.activation", error.localizedDescription)
+        // Also said of an app that macOS runs from a copy elsewhere, as one opened in its disk image.
+        failure = (error as? OSSystemExtensionError)?.code == .unsupportedParentBundleLocation
+            ? L10n.tr("driver.error.location")
+            : L10n.tr("driver.error.activation", error.localizedDescription)
+        if state == .awaitingApproval { state = .off }
         refresh()
     }
 

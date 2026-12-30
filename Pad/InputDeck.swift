@@ -45,6 +45,7 @@ struct DeckMetrics {
 /// The keyboard and trackpad under the Mac's screen.
 struct InputDeck: View {
     let layout: KeyboardLayout
+    let capsLock: Bool?
     let metrics: DeckMetrics
     /// The camera, if it is among the keys.
     let camera: CGRect?
@@ -58,7 +59,7 @@ struct InputDeck: View {
     var body: some View {
         VStack(spacing: 0) {
             if metrics.keyboardHeight > 0 {
-                KeyboardPane(layout: layout, compact: metrics.compact, camera: camera, onKeys: onKeys)
+                KeyboardPane(layout: layout, capsLock: capsLock, compact: metrics.compact, camera: camera, onKeys: onKeys)
                     .frame(height: metrics.keyboardHeight)
             }
             if metrics.trackpadHeight > 0 {
@@ -74,6 +75,7 @@ struct InputDeck: View {
 
 private struct KeyboardPane: UIViewRepresentable {
     let layout: KeyboardLayout
+    let capsLock: Bool?
     let compact: Bool
     let camera: CGRect?
     let onKeys: (HeldKeys) -> Void
@@ -84,6 +86,7 @@ private struct KeyboardPane: UIViewRepresentable {
         view.onKeys = onKeys
         view.camera = camera
         view.show(layout, compact: compact)
+        view.capsLock = capsLock
     }
 }
 
@@ -114,9 +117,12 @@ struct KeyboardRow {
 
     let keys: [KeyboardKey]
     var height: CGFloat = 1
+    /// How far in the first key starts. The space before it still belongs to that key.
+    var indent: CGFloat = 0
 
     /// The rows of a Mac laptop's keyboard, or six rows of eleven keys where those would be too
-    /// narrow. Widths are in keys; every row is as wide as the others.
+    /// narrow: with the letters where an iPhone's keyboard has them, and the symbols that find no
+    /// place beside them at the top. Widths are in keys; every row is as wide as the others.
     static func rows(_ shape: KeyboardLayout.Shape, compact: Bool) -> [KeyboardRow] {
         func legends(_ usages: Int...) -> [KeyboardKey] { usages.map { KeyboardKey(usage: $0) } }
         func legends(_ usages: ClosedRange<Int>) -> [KeyboardKey] { usages.map { KeyboardKey(usage: $0) } }
@@ -126,7 +132,7 @@ struct KeyboardRow {
         func text(_ usage: Int, _ text: String, _ width: CGFloat = 1) -> KeyboardKey {
             KeyboardKey(usage: usage, width: width, caption: .text(text), name: text)
         }
-        let escape = text(0x29, "esc")
+        func escape(_ width: CGFloat) -> KeyboardKey { text(0x29, "esc", width) }
         func delete(_ width: CGFloat) -> KeyboardKey { symbol(0x2A, "delete.left", "delete", width) }
         func tab(_ width: CGFloat) -> KeyboardKey { symbol(0x2B, "arrow.right.to.line", "tab", width) }
         func capsLock(_ width: CGFloat) -> KeyboardKey { symbol(0x39, "capslock", "caps lock", width) }
@@ -152,30 +158,27 @@ struct KeyboardRow {
         let bottom = legends(0x1D, 0x1B, 0x06, 0x19, 0x05, 0x11, 0x10, 0x36, 0x37)
 
         if compact {
-            let symbols: [KeyboardKey], extra: KeyboardKey, last: [KeyboardKey]
+            let first: [KeyboardKey], last: [KeyboardKey]
             switch shape {
             case .jis:
-                symbols = legends(0x2D, 0x2E, 0x89, 0x2F, 0x30, 0x32, 0x33, 0x34, 0x38)
-                extra = KeyboardKey(usage: 0x87)
+                first = [escape(1), tab(1)] + legends(0x2D, 0x2E, 0x89, 0x30, 0x33, 0x34, 0x32, 0x87) + [capsLock(1)]
                 last = [control(1), option(0xE2), command(0xE3, 1), eisu, space(3), kana]
             case .iso:
-                symbols = legends(0x35, 0x2D, 0x2E, 0x2F, 0x30, 0x32, 0x33, 0x34, 0x38)
-                extra = KeyboardKey(usage: 0x64)
+                first = [escape(1), tab(1)] + legends(0x35, 0x2D, 0x2E, 0x30, 0x33, 0x34, 0x32, 0x64) + [capsLock(1)]
                 last = [globe, control(1), option(0xE2), command(0xE3, 1), space(4)]
             case .ansi:
-                symbols = legends(0x35, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x33, 0x34, 0x38)
-                extra = capsLock(1)
+                first = [escape(1.25), tab(1.25)] + legends(0x35, 0x2D, 0x2E, 0x30, 0x31, 0x33, 0x34) + [capsLock(1.5)]
                 last = [globe, control(1), option(0xE2), command(0xE3, 1), space(4)]
             }
-            return [KeyboardRow(keys: [escape] + symbols + [delete(1)]),
-                    KeyboardRow(keys: [tab(1)] + digits),
-                    KeyboardRow(keys: [extra] + top),
-                    KeyboardRow(keys: home + [enter(2)]),
-                    KeyboardRow(keys: [shift(0xE1, 2)] + bottom),
+            return [KeyboardRow(keys: first),
+                    KeyboardRow(keys: digits + [delete(1)]),
+                    KeyboardRow(keys: top + legends(0x2F)),
+                    KeyboardRow(keys: home + [enter(1.5)], indent: 0.5),
+                    KeyboardRow(keys: [shift(0xE1, 1)] + bottom + legends(0x38)),
                     KeyboardRow(keys: last + arrows)]
         }
 
-        let functions = KeyboardRow(keys: [escape] + (1...12).map { text(0x39 + $0, "F\($0)") }, height: functionHeight)
+        let functions = KeyboardRow(keys: [escape(1)] + (1...12).map { text(0x39 + $0, "F\($0)") }, height: functionHeight)
         switch shape {
         case .ansi:
             return [functions,
@@ -214,11 +217,17 @@ private final class KeyboardView: UIView {
         didSet { if camera != oldValue { setNeedsLayout() } }
     }
 
+    /// Whether caps lock is on, if the Mac has said.
+    var capsLock: Bool? {
+        didSet { caps.forEach { $0.light = capsLock } }
+    }
+
     private var shown: (layout: KeyboardLayout, compact: Bool)?
     private var rows: [KeyboardRow] = []
     private var caps: [KeyCap] = []
     private var fingers: [UITouch: KeyCap] = [:]
     private var repeating: Timer?
+    private let haptics = UIImpactFeedbackGenerator(style: .light)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -242,8 +251,8 @@ private final class KeyboardView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let edge: CGFloat = 4, gap: CGFloat = shown?.compact == true ? 4 : 6
-        let area = bounds.insetBy(dx: edge, dy: 2)
+        let gap: CGFloat = shown?.compact == true ? 4 : 6
+        let area = self.area
         let rowHeight = area.height / rows.reduce(0) { $0 + $1.height }
         var remaining = caps[...]
         var y = area.minY
@@ -251,14 +260,14 @@ private final class KeyboardView: UIView {
         var taken: CGFloat = 0
         for row in rows {
             let height = rowHeight * row.height
-            let units = row.keys.reduce(taken) { $0 + $1.width }
+            let units = row.keys.reduce(taken + row.indent) { $0 + $1.width }
             taken = 0
             // The camera of an iPhone on its side is at the end of the bottom row. The space bar
             // gives way, which brings the arrows next to it.
             let covered = camera.map { $0.maxY > y && $0.minY < y + height } ?? false
             let lost = covered ? max(0, area.maxX - camera!.minX) : 0
-            var x = area.minX
-            for key in row.keys {
+            var x = area.minX + area.width * row.indent / units
+            for (index, key) in row.keys.enumerated() {
                 let width = area.width * key.width / units - (key.usage == 0x2C ? lost : 0)
                 var place = CGRect(x: x, y: y, width: width, height: height)
                 x += width
@@ -276,26 +285,32 @@ private final class KeyboardView: UIView {
                                        width: width - gap, height: (height - gap) / 2 - 1)
                     lower.frame = cap.frame.offsetBy(dx: 0, dy: (height - gap) / 2 + 1)
                 } else {
-                    cap.place = place
                     cap.frame = place.insetBy(dx: gap / 2, dy: gap / 2)
+                    cap.place = index == 0 ? place.union(CGRect(x: area.minX, y: y, width: 0, height: height)) : place
                 }
             }
             y += height
         }
     }
 
+    private var area: CGRect { bounds.insetBy(dx: 4, dy: 2) }
+
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
-        if newWindow == nil { letGo() }
+        if newWindow == nil { letGo() } else { haptics.prepare() }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
-            let point = touch.location(in: self)
-            // The gaps between keys belong to them, so no tap falls through.
+            // The gaps between keys belong to them, and so does the edge, so no tap falls through.
+            var point = touch.location(in: self)
+            point.x = min(max(point.x, area.minX), area.maxX - 1)
+            point.y = min(max(point.y, area.minY), area.maxY - 1)
             guard let cap = caps.first(where: { $0.place.contains(point) }) else { continue }
             fingers[touch] = cap
+            haptics.impactOccurred()
         }
+        haptics.prepare()
         report()
     }
 
@@ -337,6 +352,18 @@ private final class KeyCap: UIView {
     private let main = UILabel()
     private let upper = UILabel()
     private let symbol = UIImageView()
+    /// The light on the caps lock key.
+    private let lamp = UIView()
+
+    /// Whether the key's light is on, if it has one.
+    var light: Bool? {
+        didSet {
+            lamp.isHidden = light == nil || key.usage != 0x39
+            setNeedsLayout()
+            lamp.backgroundColor = light == true ? .systemGreen : UIColor(white: 0.36, alpha: 1)
+            if light == true, !lamp.isHidden { accessibilityTraits.insert(.selected) } else { accessibilityTraits.remove(.selected) }
+        }
+    }
 
     var held = false {
         didSet { if held != oldValue { backgroundColor = held ? Self.heldColor : color } }
@@ -366,6 +393,9 @@ private final class KeyCap: UIView {
         symbol.tintColor = .white
         symbol.contentMode = .center
         addSubview(symbol)
+        lamp.isHidden = true
+        lamp.layer.cornerRadius = 2.5
+        addSubview(lamp)
         switch key.caption {
         case .legend:
             let plain = label?.plain ?? "", shifted = label?.shifted ?? ""
@@ -392,7 +422,9 @@ private final class KeyCap: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let height = min(bounds.height, 44)
-        symbol.frame = bounds
+        // A narrow key's symbol makes room for its light.
+        symbol.frame = lamp.isHidden || bounds.width > 44 ? bounds : bounds.offsetBy(dx: 2, dy: 2)
+        lamp.frame = CGRect(x: 5, y: 5, width: 5, height: 5)
         symbol.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
             pointSize: key.usage >= 0x4F && key.usage <= 0x52 ? min(11, height * 0.5) : min(17, height * 0.42))
         if case .text = key.caption {
@@ -468,6 +500,10 @@ private final class TrackpadView: UIView {
     private static let pressedColor = UIColor(white: 0.21, alpha: 1)
     private static let tapTime = 0.25, doubleTapTime = 0.3
 
+    /// Stands in for the click of a real trackpad: as a button goes down, and up after a drag.
+    private let pressing = UIImpactFeedbackGenerator(style: .medium)
+    private let releasing = UIImpactFeedbackGenerator(style: .light)
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
@@ -505,6 +541,7 @@ private final class TrackpadView: UIView {
                 } ?? false
                 mode = .resting
                 onEvent?(.touched)
+                pressing.prepare()
                 if mayDrag { pressIfHeld() }
             }
             fingers.append(touch)
@@ -542,8 +579,7 @@ private final class TrackpadView: UIView {
         case .resting where distance > 3:
             hold?.cancel()
             if mayDrag {
-                onEvent?(.grab)
-                mode = .dragging
+                grab()
             } else {
                 mode = .pointing
             }
@@ -603,6 +639,7 @@ private final class TrackpadView: UIView {
             if quick { click(2) }
         case .dragging where fingers.isEmpty:
             onEvent?(.buttons(0))
+            releasing.impactOccurred()
         case .scrolling where fingers.count < 2:
             let speed = leavingSpeed(at: now)
             onEvent?(.scrollEnded(velocityX: speed.dx / pointsPerInch, velocityY: speed.dy / pointsPerInch))
@@ -644,16 +681,23 @@ private final class TrackpadView: UIView {
     private func pressIfHeld() {
         let work = DispatchWorkItem { [weak self] in
             guard let self, case .resting = self.mode else { return }
-            self.onEvent?(.grab)
-            self.mode = .dragging
+            self.grab()
         }
         hold = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.tapTime, execute: work)
     }
 
+    private func grab() {
+        onEvent?(.grab)
+        mode = .dragging
+        pressing.impactOccurred()
+        releasing.prepare()
+    }
+
     private func click(_ button: Int) {
         onEvent?(.buttons(button))
         onEvent?(.buttons(0))
+        pressing.impactOccurred()
     }
 
     private func move(_ step: CGVector) {

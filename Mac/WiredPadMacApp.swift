@@ -1,11 +1,18 @@
 import SwiftUI
-import ScreenCaptureKit
 import CoreMedia
 import CoreGraphics
 import Darwin
+import IOKit.pwr_mgt
 import Network
 
 @main
+private enum Launch {
+    @MainActor static func main() {
+        if #available(macOS 13, *) { WiredPadMacApp.main() } else { OlderApp.run() }
+    }
+}
+
+@available(macOS 13, *)
 struct WiredPadMacApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
@@ -20,11 +27,6 @@ struct WiredPadMacApp: App {
         Settings {
             SettingsView(model: delegate.model, driver: delegate.driver, permissions: delegate.permissions)
         }
-        Window(Text("setup.window"), id: SetupView.windowID) {
-            SetupView(model: delegate.model, permissions: delegate.permissions, driver: delegate.driver)
-        }
-        .windowResizability(.contentSize)
-        .defaultLaunchBehavior(.suppressed)
     }
 }
 
@@ -32,78 +34,185 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = MacSession()
     let driver = DriverExtensionController()
     let permissions = Permissions()
+    private var driverWatch: VirtualHIDDevice.DriverWatch?
+    private(set) static weak var current: AppDelegate?
+
+    override init() {
+        super.init()
+        Self.current = self
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        driver.onActivated = { [weak model] in model?.reattachTouch() }
+        driver.onActivated = { [weak model] version in
+            Task { @MainActor in
+                let isActive = model?.running == true || model?.connecting == true
+                if isActive { model?.stop() }
+                await VirtualHIDDevice.handOver(to: version)
+                if isActive { model?.start() }
+            }
+        }
+        driverWatch = VirtualHIDDevice.DriverWatch { [weak model, weak driver] in
+            driver?.refresh()
+            model?.driverArrived()
+        }
+        permissions.onBluetoothAllowed = { [weak model] in model?.listenForHints() }
         driver.refresh()
         // On first launch the setup comes first, and connecting waits for it.
         // The menu bar icon opens it once SwiftUI can open windows.
         model.startAutomatically(connect: Permissions.setupDone)
+        if #unavailable(macOS 13) {
+            statusItem = StatusItem(self)
+            let settings = SettingsWindow(self)
+            openSettings = { settings.show() }
+            if !Permissions.setupDone { openSetup() }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        model.sayGoodbye()
         WiredPadDestroyDisplay()
         RemoteSpeaker.removeLeftovers()
         RemoteSpeaker.finish()
     }
 
     var openSettings: (() -> Void)?
-    var openWindow: ((String) -> Void)?
 
+    @objc func showSettings() {
+        openSettings?()
+        NSApp.comeForward()
+    }
+
+    private var setupWindow: ViewWindow<SetupView>?
+    private var statusItem: StatusItem?
+
+    /// A window of AppKit's, since one of SwiftUI's would open at every launch before macOS 15.
     func openSetup() {
-        openWindow?(SetupView.windowID)
-        NSApp.activate()
+        if setupWindow == nil {
+            setupWindow = ViewWindow { [unowned self] in
+                SetupView(model: model, permissions: permissions, driver: driver) { [weak self] in
+                    self?.setupWindow?.window.close()
+                }
+            }
+            setupWindow?.window.title = L10n.tr("setup.window")
+        }
+        setupWindow?.show()
+        NSApp.comeForward()
     }
 
     /// Opening the app again, from Finder or the Dock, shows its settings: it has no other window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        openSettings?()
-        NSApp.activate()
+        showSettings()
         return false
     }
 }
 
-private struct StatusIcon: View {
-    @ObservedObject var model: MacSession
-    @ObservedObject var driver: DriverExtensionController
-    @ObservedObject var permissions: Permissions
-    let delegate: AppDelegate
-    @Environment(\.openSettings) private var openSettings
-    @Environment(\.openWindow) private var openWindow
+/// A window of AppKit's around a SwiftUI view. It holds the view only while it is open: a view does
+/// not notice that its window was closed, and would go on as if it were shown.
+final class ViewWindow<Content: View>: NSObject, NSWindowDelegate {
+    let window: NSWindow
+    private let view: () -> Content
 
-    var body: some View {
-        Group {
-            if model.hidError != nil || model.volumeError != nil
-                || missingRequiredPermission(driver: driver, permissions: permissions) {
-                Image(systemName: "ipad.landscape.badge.exclamationmark")
-            } else if model.running {
-                Image(systemName: "ipad.landscape.badge.play")
-            } else {
-                Image(systemName: "ipad.landscape")
-            }
+    init(_ view: @escaping () -> Content) {
+        self.view = view
+        window = NSWindow(contentViewController: NSHostingController(rootView: view()))
+        super.init()
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.center()
+    }
+
+    func show() {
+        if window.contentViewController == nil {
+            window.contentViewController = NSHostingController(rootView: view())
         }
-        // The icon is always there, so it lends the app delegate SwiftUI's way to open Settings.
-        .onAppear {
-            delegate.openSettings = { openSettings() }
-            delegate.openWindow = { openWindow(id: $0) }
-            if !Permissions.setupDone { delegate.openSetup() }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        // A moment later, as the button that closed it is in there.
+        DispatchQueue.main.async { [self] in
+            if !window.isVisible && !window.isMiniaturized { window.contentViewController = nil }
         }
     }
 }
 
+extension NSApplication {
+    func comeForward() {
+        if #available(macOS 14, *) { activate() } else { activate(ignoringOtherApps: true) }
+    }
+}
+
+/// Hands on SwiftUI's way to open Settings, which macOS 14 brought and made the only one.
+private struct SettingsOpener<Content: View>: View {
+    @ViewBuilder let content: (@escaping () -> Void) -> Content
+
+    var body: some View {
+        if #available(macOS 14, *) {
+            Current(content: content)
+        } else {
+            content { NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) }
+        }
+    }
+
+    @available(macOS 14, *)
+    private struct Current: View {
+        let content: (@escaping () -> Void) -> Content
+        @Environment(\.openSettings) private var openSettings
+
+        var body: some View { content { openSettings() } }
+    }
+}
+
+@available(macOS 13, *)
+struct StatusIcon: View {
+    @ObservedObject var model: MacSession
+    @ObservedObject var driver: DriverExtensionController
+    @ObservedObject var permissions: Permissions
+    let delegate: AppDelegate
+
+    var body: some View {
+        SettingsOpener { openSettings in
+            icon
+                // The icon is always there, so it lends the app delegate SwiftUI's way to open Settings.
+                .onAppear {
+                    delegate.openSettings = openSettings
+                    if !Permissions.setupDone { delegate.openSetup() }
+                }
+        }
+    }
+
+    private var icon: some View {
+        Image(systemName: statusSymbol(model: model, driver: driver, permissions: permissions))
+    }
+}
+
+func statusSymbol(model: MacSession, driver: DriverExtensionController, permissions: Permissions) -> String {
+    if model.hidError != nil || model.volumeError != nil
+        || missingRequiredPermission(driver: driver, permissions: permissions) {
+        if #available(macOS 14.4, *) { return "ipad.landscape.badge.exclamationmark" }
+        return "exclamationmark.triangle"
+    }
+    return model.running ? "ipad.landscape.badge.play" : "ipad.landscape"
+}
+
+@available(macOS 13, *)
 private struct StatusMenu: View {
     @ObservedObject var model: MacSession
     @ObservedObject var wireless: WirelessDirectory
     @ObservedObject var driver: DriverExtensionController
     @ObservedObject var permissions: Permissions
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
+        SettingsOpener { items(openSettings: $0) }
+    }
+
+    @ViewBuilder private func items(openSettings: @escaping () -> Void) -> some View {
         if missingRequiredPermission(driver: driver, permissions: permissions) {
             Button {
-                UserDefaults.standard.set(SettingsView.Pane.permissions.rawValue, forKey: "WiredPad.settingsPane")
+                SettingsPane.shared.pane = .permissions
                 openSettings()
-                NSApp.activate()
+                NSApp.comeForward()
             } label: {
                 Label(L10n.tr("mac.menu.permissions"), systemImage: "exclamationmark.triangle")
             }
@@ -138,7 +247,7 @@ private struct StatusMenu: View {
             }
         }
 
-        let unpaired = wireless.pairablePads.filter { pad in !model.pairedPads.contains { $0.id == pad.id } }
+        let unpaired = model.unpairedPads
         if !unpaired.isEmpty {
             Divider()
             Text("mac.menu.nearby")
@@ -151,29 +260,27 @@ private struct StatusMenu: View {
 
         Button("mac.menu.settings") {
             openSettings()
-            NSApp.activate()
+            NSApp.comeForward()
         }
         .keyboardShortcut(",")
         Button("mac.menu.about") {
             NSApp.orderFrontStandardAboutPanel(nil)
-            NSApp.activate()
+            NSApp.comeForward()
         }
         Button("mac.menu.quit") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
     }
 }
 
+/// Whether something is missing without which WiredPad cannot work: Screen Recording, or the driver.
+func missingRequiredPermission(driver: DriverExtensionController, permissions: Permissions) -> Bool {
+    (driver.state != .on && driver.state != .unknown) || permissions.screenRecording != .granted
+}
 
 /// The figures the diagnostics pane shows, which change every second while a session runs.
 /// They are apart from `MacSession` so that the menu bar and settings, which watch the session,
 /// are not drawn again each second: SwiftUI and AppKit keep a little memory for every redraw of
 /// an open settings window, and it added up to hundreds of megabytes a day.
-/// Whether the driver or Screen Recording, without which WiredPad cannot work, is missing.
-func missingRequiredPermission(driver: DriverExtensionController, permissions: Permissions) -> Bool {
-    let driverMissing = driver.state != .on && driver.state != .notBundled && driver.state != .unknown
-    return driverMissing || permissions.screenRecording != .granted
-}
-
 final class SessionStats: ObservableObject {
     /// The last second's video figures from each side.
     @Published fileprivate(set) var macReport: VideoTelemetry?
@@ -185,7 +292,7 @@ final class SessionStats: ObservableObject {
     fileprivate var maxNativeTouches = 0
 }
 
-final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDelegate {
+final class MacSession: NSObject, ObservableObject {
     /// "iPad" or "iPhone": the device connected now, or the last one, for the app's wording.
     @Published private(set) var deviceNoun = UserDefaults.standard.string(forKey: "WiredPad.deviceKind") ?? "iPad"
     /// The connected device's Touch ID, Face ID or Optic ID, or the last one's.
@@ -210,6 +317,17 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
               let data = try? JSONEncoder().encode(Deck(arrangement: deckArrangement, keyboard: keyboardLayout))
         else { return }
         session?.send(.deck, data)
+    }
+
+    /// What the light on the device's caps lock key was last told.
+    private var sentCapsLock: Bool?
+
+    private func sendCapsLock() {
+        guard deviceShowsDeck, let session else { return }
+        let isOn = CGEventSource.flagsState(.combinedSessionState).contains(.maskAlphaShift)
+        guard isOn != sentCapsLock else { return }
+        sentCapsLock = isOn
+        session.send(.capsLock, Data([isOn ? 1 : 0]))
     }
 
     var biometrySymbol: String {
@@ -242,6 +360,9 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     @Published private(set) var displaySummary: String?
     @Published private(set) var route = WireSession.LinkStatus()
     @Published private(set) var pairedPads: [PairingStore.Peer] = []
+    var unpairedPads: [WirelessDirectory.NearbyPad] {
+        wireless.pairablePads.filter { pad in !pairedPads.contains { $0.id == pad.id } }
+    }
     /// Figures that change every second, kept out of this object's own changes.
     let stats = SessionStats()
 
@@ -351,9 +472,8 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     private var manuallyStopped = false
     private var retrying = false
     private var connectionGeneration = 0
-    private var stream: SCStream?
-    private var captureFilter: SCContentFilter?
-    private var captureConfig: SCStreamConfiguration?
+    private var capture: (any ScreenCapture)?
+    private var captureSettings: ScreenCaptureSettings?
     private var captureRestarting = false
     /// The iPad's full screen, which the virtual display was made to fit.
     private var displayHello: DisplayHello?
@@ -365,6 +485,10 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     private var displayMemory: DisplayMemory?
     private var displayObserver: NSObjectProtocol?
     private var wakeObservers: [NSObjectProtocol] = []
+    /// Since when no device uses the display that is still there.
+    private var aloneSince: TimeInterval?
+    /// Whether the Mac itself sleeps, however short it is up in between.
+    private var asleep = false
     private let captureQueue = DispatchQueue(label: "WiredPad.capture")
     /// The rank of the link in use, for the rate control. Capture queue only.
     private var ratePrimaryRank: Int?
@@ -412,6 +536,8 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     private var healthySeconds = 0
     private var touchDevice: CoreTouchDevice?
     private var penDevice: CorePenDevice?
+    /// The driver that this connection's input devices were made on, zero for none.
+    private var inputDriver: UInt64?
     /// The last queued touch or pen report. Each waits for the one before, so reports reach the
     /// devices in the order the iPad sent them even when one packet's sends are still running.
     private var hidSending: Task<Void, Never>?
@@ -438,6 +564,8 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     }
 
     private var probeWindow: NSWindow?
+
+    private static let capturesHDR: Bool = if #available(macOS 15, *) { true } else { false }
 
     func toggleDiagnostics() {
         showDiagnostics.toggle()
@@ -505,7 +633,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         view.wantsLayer = true
         view.layer?.backgroundColor = NSColor.darkGray.cgColor
         let movingBar = CALayer()
-        movingBar.backgroundColor = NSColor.systemCyan.cgColor
+        movingBar.backgroundColor = if #available(macOS 12, *) { NSColor.systemCyan.cgColor } else { NSColor.cyan.cgColor }
         movingBar.cornerRadius = 8
         movingBar.bounds = CGRect(x: 0, y: 0, width: 80, height: 16)
         movingBar.position = CGPoint(x: 60, y: 150)
@@ -596,17 +724,22 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         if sudoState != previous, signingStatus == L10n.tr("mac.signing.sudo.copied") { signingStatus = "" }
     }
 
+    func listenForHints() {
+        networkHints.onHint = { [weak self] state in self?.networkHint(state) }
+        networkHints.start()
+    }
+
     func start() {
         guard !running, !connecting else { return }
         manuallyStopped = false
         reconnectWanted = true
+        watchForWake()
         connectionGeneration += 1
         let generation = connectionGeneration
         connecting = true
         pendingSessionID = UUID()
         wireless.start()
-        networkHints.onHint = { [weak self] state in self?.networkHint(state) }
-        networkHints.start()
+        listenForHints()
         callReceiver.onCall = { [weak self] link in self?.called(link) }
         refreshPairedPads()
         if !retrying { status = L10n.tr("mac.status.searching", deviceNoun) }
@@ -824,6 +957,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             }
             session = created
             sessionIPadID = welcome.iPadID
+            aloneSince = nil
             sessionIPadName = welcome.iPadName
             signer.connect({ [weak created] type, data in created?.send(type, data) }, iPadID: welcome.iPadID)
             sendLock.lock(); sendSession = created; sendLock.unlock()
@@ -908,10 +1042,14 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         guard let session, let iPadID = sessionIPadID else { return }
         // Give a lost path time to come back, for example while the iPad joins a network, so
         // the session resumes instead of starting over.
-        if let linklessSince, ProcessInfo.processInfo.systemUptime - linklessSince > 30 {
+        if let linklessSince, ProcessInfo.processInfo.systemUptime - linklessSince > WireSession.patience {
             reconnectWanted = true
-            return disconnect()
+            aloneSince = linklessSince
+            disconnect()
+            removeIdleDisplay()
+            return
         }
+        sendCapsLock()
         if callsOnly != nil {
             sendReach(at: ProcessInfo.processInfo.systemUptime)
             for rank in route.ranks where rank != NetworkPath.remote.rank && sentReach != nil {
@@ -1237,7 +1375,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         pairingClient?.cancel()
         let client = PairingClient(endpoint: pad.endpoint, store: pairing)
         client.onCode = { [weak client] code, name in
-            NSApp.activate()
+            NSApp.comeForward()
             let alert = NSAlert()
             alert.messageText = L10n.tr("mac.pair.title", name)
             alert.informativeText = L10n.tr("mac.pair.message", name, code)
@@ -1306,7 +1444,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                 self.devicePlaysSoundFrames = hello.playsSoundFrames == true
                 self.deviceBiometry = hello.biometry
                 UserDefaults.standard.set(hello.biometry, forKey: "WiredPad.deviceBiometry")
-                self.deviceSupportsHDR = (hello.edrHeadroom ?? 1) > 1 && hello.wideColor == true
+                self.deviceSupportsHDR = Self.capturesHDR && (hello.edrHeadroom ?? 1) > 1 && hello.wideColor == true
                     && hello.hardwareDecoders.contains("hevc")
                 UserDefaults.standard.set(self.deviceSupportsHDR, forKey: "WiredPad.deviceHDR")
                 Task { await self.beginDisplay(hello: shown, generation: generation) }
@@ -1336,7 +1474,12 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             DispatchQueue.main.async { self.applyPenDoubleTap() }
         case WireType.heldKeys.rawValue:
             if let keys = try? JSONDecoder().decode(HeldKeys.self, from: payload) {
-                DispatchQueue.main.async { self.remoteInput?.apply(keys) }
+                DispatchQueue.main.async {
+                    self.remoteInput?.apply(keys)
+                    // macOS has it a moment after the key.
+                    guard keys.usages.contains(RemoteInput.capsLock) else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + RemoteInput.capsLockHold) { self.sendCapsLock() }
+                }
             }
         case WireType.trackpad.rawValue:
             if let event = try? JSONDecoder().decode(TrackpadEvent.self, from: payload) {
@@ -1427,23 +1570,24 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
     }
 
     @MainActor private func beginDisplay(hello: DisplayHello, generation: Int) async {
+        await wakeScreens()
         guard connectionGeneration == generation, !manuallyStopped, let iPadID = sessionIPadID else { return }
+        inputDriver = VirtualHIDDevice.driverID ?? 0
         let memory = DisplayMemory(deviceID: iPadID, display: displayID)
         displayMemory = memory
         let full = DisplaySize(width: hello.width, height: hello.height,
                                logicalWidth: hello.logicalWidth, logicalHeight: hello.logicalHeight)
         let start = memory.startingSize.flatMap { hello.fits($0) ? $0 : nil } ?? full
-        let width = start.width
-        let height = start.height
+        let display = start.usable
         // iOS reports some EDR headroom on SDR screens too; HDR iPads and iPhones are also
         // the ones with Display P3, which macOS needs before it plays HDR video at all.
-        let wantsHDR = hdrEnabled && (hello.edrHeadroom ?? 1) > 1 && hello.wideColor == true
+        let wantsHDR = Self.capturesHDR && hdrEnabled && (hello.edrHeadroom ?? 1) > 1 && hello.wideColor == true
             && hello.hardwareDecoders.contains("hevc")
         linkLog.info("\(hello.deviceKind ?? "?", privacy: .public) headroom \(hello.edrHeadroom ?? 0) wide \(hello.wideColor ?? false) hdr \(wantsHDR)")
         // An iPhone that folds may be opened to its larger screen later.
-        let room = hello.mayGrow ? DisplaySize.limit : hello.width
-        let id = WiredPadCreateDisplay(UInt32(width), UInt32(height), UInt32(hello.width), UInt32(hello.height),
-                                       UInt32(room), UInt32(start.logicalWidth), UInt32(start.logicalHeight),
+        let room = hello.mayGrow || !DisplaySize.anyIsUsable ? DisplaySize.limit : hello.width
+        let id = WiredPadCreateDisplay(UInt32(display.width), UInt32(display.height), UInt32(hello.width), UInt32(hello.height),
+                                       UInt32(room), UInt32(display.logicalWidth), UInt32(display.logicalHeight),
                                        UInt32(hello.maximumFramesPerSecond), UInt32(hello.pixelsPerInch),
                                        DisplayMemory.serial(for: iPadID), wantsHDR, hello.wideColor ?? false)
         guard id != 0 else {
@@ -1454,9 +1598,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         displayID = id
         do {
             // A display kept from an earlier session may still have another size.
-            _ = WiredPadResizeDisplay(UInt32(width), UInt32(height), UInt32(start.logicalWidth),
-                                      UInt32(start.logicalHeight), UInt32(hello.maximumFramesPerSecond))
-            guard let displayMode = try selectMode(display: id, size: start) else {
+            guard let displayMode = try setDisplay(id, to: start, rate: hello.maximumFramesPerSecond) else {
                 memory.failed()
                 status = L10n.tr("mac.error.mode", deviceNoun)
                 disconnect()
@@ -1487,26 +1629,19 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             } else {
                 brightnessDiagnostic = L10n.tr("mac.brightness.deviceerror")
             }
-            var capturedDisplay: SCDisplay?
-            for _ in 0..<10 {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                capturedDisplay = content.displays.first(where: { $0.displayID == id })
-                if capturedDisplay != nil { break }
-                try await Task.sleep(nanoseconds: 200_000_000)
-            }
-            guard let display = capturedDisplay else {
+            let capture = makeCapture(of: id)
+            guard try await capture.findDisplay() else {
                 status = L10n.tr("mac.error.capture.display")
                 disconnect(); return
             }
             guard connectionGeneration == generation, !manuallyStopped else { return }
-            touchDevice = CoreTouchDevice(displayID: id)
-            if let touchDevice {
-                await touchDevice.activate()
+            hidError = nil
+            if CoreTouchDevice.isUseful {
+                touchDevice = CoreTouchDevice(displayID: id)
+                await touchDevice?.activate()
             }
             penDevice = CorePenDevice()
-            if let penDevice {
-                await penDevice.activate()
-            }
+            await penDevice?.activate()
             volumeDevice = CoreVolumeDevice()
             if let volumeDevice {
                 await volumeDevice.activate()
@@ -1530,7 +1665,6 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                     if let data = try? JSONEncoder().encode($0) { self?.enqueue(.soundVolume, data) }
                 })
             }
-            let filter = SCContentFilter(display: display, excludingWindows: [])
             var selectedEncoder: HardwareVideoEncoder?
             let candidateRates = Array(Set([hello.maximumFramesPerSecond, 60, 30]
                 .filter { $0 <= hello.maximumFramesPerSecond })).sorted(by: >)
@@ -1539,7 +1673,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
                 ["hevc", "h264"].filter { hello.hardwareDecoders.contains($0) }.map { ($0, false) }
             for rate in candidateRates {
                 for (codec, hdr) in candidateFormats {
-                    if let candidate = try? HardwareVideoEncoder(codec: codec, hdr: hdr, width: width, height: height,
+                    if let candidate = try? HardwareVideoEncoder(codec: codec, hdr: hdr, width: start.width, height: start.height,
                                                                  frameRate: rate,
                                                                  onPacket: { [weak self] type, payload in
                         self?.enqueue(type, payload)
@@ -1567,27 +1701,12 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             displayMaximumFPS = selectedEncoder.frameRate
             targetFPS = selectedEncoder.frameRate
             lastFrame = 0
-            let config = SCStreamConfiguration()
-            config.width = width
-            config.height = height
-            config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(selectedEncoder.frameRate))
-            // One more than usual, since the last picture is kept until the iPad has it.
-            config.queueDepth = 4
-            config.showsCursor = true
-            if selectedEncoder.hdr {
-                config.captureDynamicRange = .hdrLocalDisplay
-                config.pixelFormat = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-                config.colorSpaceName = CGColorSpace.itur_2100_PQ
-                config.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_2020
-            }
-            captureFilter = filter
-            captureConfig = config
-            let stream = try makeStream(filter: filter, configuration: config)
-            self.stream = stream
-            try await stream.startCapture()
-            watchForWake()
+            let settings = ScreenCaptureSettings(size: start, frameRate: selectedEncoder.frameRate, hdr: selectedEncoder.hdr)
+            captureSettings = settings
+            self.capture = capture
+            try await capture.start(settings)
             guard connectionGeneration == generation, !manuallyStopped else {
-                try? await stream.stopCapture()
+                await capture.stop()
                 return
             }
             connecting = false
@@ -1626,16 +1745,20 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
               let encoder = captureQueue.sync(execute: { encoder }) else { return }
         displaySummary = L10n.tr("mac.menu.summary", size.width, size.height, hello.maximumFramesPerSecond,
                                  encoder.codec.uppercased() + (encoder.hdr ? " HDR" : ""))
-        status = touchDevice != nil
+        status = penDevice != nil
             ? L10n.tr("mac.status.connected", size.width, size.height, size.logicalWidth,
                       size.logicalHeight, hello.pixelsPerInch, hello.maximumFramesPerSecond,
                       displayModeName, encoder.codec.uppercased(), encoder.frameRate)
-            : L10n.tr("mac.error.touchdevice")
+            : L10n.tr("mac.error.inputdevices")
     }
 
-    /// Sets the resolution last chosen at this size, or else twice the pixels for each point.
-    private func selectMode(display: CGDirectDisplayID, size: DisplaySize) throws -> String? {
-        for mode in displayMemory?.modes(at: size) ?? [size] {
+    /// Gives the display a mode for video of a size: the resolution last chosen at this size, or
+    /// else twice the pixels for each point.
+    private func setDisplay(_ display: CGDirectDisplayID, to size: DisplaySize, rate: Int) throws -> String? {
+        let usable = size.usable
+        guard WiredPadResizeDisplay(UInt32(usable.width), UInt32(usable.height), UInt32(usable.logicalWidth),
+                                    UInt32(usable.logicalHeight), UInt32(rate)) else { return nil }
+        for mode in displayMemory?.modes(at: size) ?? [usable] {
             if let name = try selectMode(display: display, width: mode.width, height: mode.height,
                                          logicalWidth: mode.logicalWidth, logicalHeight: mode.logicalHeight) {
                 displayMemory?.applied(size, to: display)
@@ -1669,7 +1792,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         guard running, !resizing, let hello = displayHello, let current = displaySize,
               let wanted = wantedSize, wanted != current,
               let previousEncoder = captureQueue.sync(execute: { encoder }),
-              let stream, let config = captureConfig else { return }
+              let capture else { return }
         resizing = true
         defer { resizing = false }
         let generation = connectionGeneration
@@ -1679,11 +1802,10 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             return
         }
         do {
-            guard WiredPadResizeDisplay(UInt32(wanted.width), UInt32(wanted.height), UInt32(wanted.logicalWidth),
-                                        UInt32(wanted.logicalHeight), UInt32(hello.maximumFramesPerSecond)),
-                  let mode = try selectMode(display: displayID, size: wanted)
-            else {
+            guard let mode = try setDisplay(displayID, to: wanted, rate: hello.maximumFramesPerSecond) else {
                 linkLog.error("could not set display mode \(wanted.width)x\(wanted.height)")
+                // The display is left with some other mode, which the video does not show whole.
+                _ = try setDisplay(displayID, to: current, rate: hello.maximumFramesPerSecond)
                 wantedSize = current
                 return
             }
@@ -1696,29 +1818,11 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             })
             encoder.setBitRate(previousEncoder.bitRate, floor: RemoteRate.floor)
             encoder.keyFrameSeconds = previousEncoder.keyFrameSeconds
-            // The display's size changed, so capture it afresh at the new size.
-            var captured: SCDisplay?
-            for _ in 0..<10 {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                // Matched by shape, not by points: a 3x iPhone screen gets a 2x mode, whose
-                // points differ from the iPhone's. A stale filter would capture only part of it.
-                captured = content.displays.first {
-                    $0.displayID == displayID
-                        && abs($0.width * wanted.height - $0.height * wanted.width) <= wanted.height
-                }
-                if captured != nil { break }
-                try await Task.sleep(nanoseconds: 100_000_000)
-            }
             guard connectionGeneration == generation, running else { return }
-            let filter = captured.map { SCContentFilter(display: $0, excludingWindows: []) } ?? captureFilter
-            config.width = wanted.width
-            config.height = wanted.height
             captureQueue.sync { self.encoder = encoder }
-            if let filter {
-                captureFilter = filter
-                try await stream.updateContentFilter(filter)
-            }
-            try await stream.updateConfiguration(config)
+            captureSettings?.size = wanted
+            try await capture.resize(to: wanted)
+            guard connectionGeneration == generation, running else { return }
             displaySize = wanted
             linkLog.info("display is now \(wanted.width)x\(wanted.height)")
             showDisplayStatus()
@@ -1734,15 +1838,15 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         }
     }
 
-    private func makeStream(filter: SCContentFilter, configuration: SCStreamConfiguration) throws -> SCStream {
-        let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
-        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
-        return stream
+    @MainActor private func makeCapture(of display: CGDirectDisplayID) -> any ScreenCapture {
+        makeScreenCapture(of: display, ScreenCaptureEvents(queue: captureQueue, onPicture: { [weak self] in
+            self?.captured($0)
+        }, onStop: { [weak self] error in
+            linkLog.info("screen capture stopped: \(error.localizedDescription, privacy: .public)")
+            Task { @MainActor in self?.captureStopped(display) }
+        }))
     }
 
-    /// ScreenCaptureKit ends the stream on its own when the displays turn off, as they do
-    /// while the Mac is locked, and does not start it again. The links stay up meanwhile, so
-    /// capture starts again once the displays are back.
     /// Notes what the person changes in System Settings.
     private func watchDisplay() {
         guard displayObserver == nil else { return }
@@ -1756,12 +1860,23 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         }
     }
 
+    /// macOS ends the capture on its own when the displays turn off, as they do while the Mac is
+    /// locked, and does not start it again. The links stay up meanwhile, so capture starts again
+    /// once the displays are back.
     private func watchForWake() {
         guard wakeObservers.isEmpty else { return }
         let restart: (Notification) -> Void = { [weak self] _ in
-            Task { @MainActor in self?.restartCapture() }
+            Task { @MainActor in
+                self?.restartCapture()
+                self?.aloneSince = nil
+                self?.removeDisplayUnlessWanted()
+            }
         }
         wakeObservers = [
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
+                                                              object: nil, queue: .main) { [weak self] _ in self?.asleep = true },
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
+                                                              object: nil, queue: .main) { [weak self] _ in self?.asleep = false },
             NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification,
                                                               object: nil, queue: .main, using: restart),
             DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"),
@@ -1769,33 +1884,58 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         ]
     }
 
-    func stream(_ stream: SCStream, didStopWithError error: Error) {
-        linkLog.info("screen capture stopped: \(error.localizedDescription, privacy: .public)")
-        Task { @MainActor [weak self] in
-            guard let self, self.stream === stream else { return }
-            self.sendCaptureState(running: false)
-            // While the displays are off a new stream would stop at once; their wake restarts it.
-            if CGDisplayIsAsleep(CGMainDisplayID()) == 0 { self.restartCapture() }
-        }
+    private static var screensAreOff: Bool { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
+
+    /// Takes away the display of a device that is gone, as nobody can see what is on it. It comes
+    /// back with the device. While the screens are off macOS would only half remove it, and then
+    /// refuse the device a new one, so it stays until they are on.
+    private func removeIdleDisplay() {
+        guard displayID != 0, sessionIPadID == nil, !Self.screensAreOff,
+              let aloneSince, ProcessInfo.processInfo.systemUptime - aloneSince >= WireSession.patience else { return }
+        WiredPadDestroyDisplay()
+        displayID = 0
+    }
+
+    private func removeDisplayUnlessWanted() {
+        guard displayID != 0, sessionIPadID == nil else { return }
+        // Every failed attempt to connect again comes by here.
+        if aloneSince == nil { aloneSince = ProcessInfo.processInfo.systemUptime }
+        DispatchQueue.main.asyncAfter(deadline: .now() + WireSession.patience) { [weak self] in self?.removeIdleDisplay() }
+    }
+
+    /// While the screens are off macOS doesn't bring up a new display either, so the device would
+    /// stay black, with nothing to touch that could wake the Mac. Someone has just opened the app
+    /// there, so they turn on, as for macOS's own screen sharing. A Mac that is asleep and only up
+    /// for a moment to check its mail is left alone.
+    @MainActor private func wakeScreens() async {
+        guard Self.screensAreOff, !asleep else { return }
+        var assertion = IOPMAssertionID(0)
+        IOPMAssertionDeclareUserActivity("WiredPad" as CFString, kIOPMUserActiveLocal, &assertion)
+        for _ in 0..<30 where Self.screensAreOff { try? await Task.sleep(nanoseconds: 100_000_000) }
+        linkLog.info("woke the screens, off \(Self.screensAreOff)")
+    }
+
+    @MainActor private func captureStopped(_ display: CGDirectDisplayID) {
+        guard capture != nil, display == displayID else { return }
+        sendCaptureState(running: false)
+        // While the displays are off a new capture would stop at once; their wake restarts it.
+        if !Self.screensAreOff { restartCapture() }
     }
 
     @MainActor private func restartCapture(attempt: Int = 0) {
-        guard running, !captureRestarting, let filter = captureFilter, let config = captureConfig else { return }
+        guard running, !captureRestarting, let capture else { return }
         captureRestarting = true
         let generation = connectionGeneration
-        let previous = stream
         Task { @MainActor in
-            try? await previous?.stopCapture()
+            await capture.stop()
             var failure: Error?
             do {
-                let restarted = try makeStream(filter: filter, configuration: config)
-                try await restarted.startCapture()
+                if let settings = captureSettings { try await capture.start(settings) }
                 if connectionGeneration == generation, running {
-                    stream = restarted
                     linkLog.info("screen capture restarted")
                     sendCaptureState(running: true)
                 } else {
-                    try? await restarted.stopCapture()
+                    await capture.stop()
                 }
             } catch {
                 failure = error
@@ -1806,6 +1946,15 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             restartCapture(attempt: attempt + 1)
         }
+    }
+
+    /// The input devices went with the driver they were made on, or there was none to make them. macOS
+    /// has to see the display plugged in again after the brightness device, so all is made anew.
+    func driverArrived() {
+        guard let inputDriver, inputDriver != VirtualHIDDevice.driverID else { return }
+        linkLog.info("connecting again for the driver")
+        reconnectWanted = true
+        disconnect()
     }
 
     private func disconnect() {
@@ -1825,6 +1974,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         linkMonitor?.invalidate()
         linkMonitor = nil
         linklessSince = nil
+        sentCapsLock = nil
         usbAttempting = false
         wifiAttempts = [:]
         answeringCall = false
@@ -1841,12 +1991,11 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         cableInterfaces = []
         wifiTarget = nil
         stats.links = ""
-        if let stream {
-            Task { try? await stream.stopCapture() }
-            self.stream = nil
+        if let capture {
+            Task { await capture.stop() }
+            self.capture = nil
         }
-        captureFilter = nil
-        captureConfig = nil
+        captureSettings = nil
         displayHello = nil
         displaySize = nil
         wantedSize = nil
@@ -1872,6 +2021,8 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         speaker?.stop()
         speaker = nil
         brightnessDevice = nil
+        inputDriver = nil
+        removeDisplayUnlessWanted()
         scheduleReconnect()
     }
 
@@ -1885,8 +2036,19 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         }
     }
 
+    /// Lets the device know at once that the Mac is going, as it would wait for it otherwise.
+    func sayGoodbye() {
+        guard let session else { return }
+        sessionQueue.sync { session.end() }
+        usleep(100_000)
+    }
+
     func stop() {
         manuallyStopped = true
+        if let session {
+            sessionQueue.async { session.end() }
+            self.session = nil
+        }
         reconnectWanted = false
         callReceiver.stop()
         connectionGeneration += 1
@@ -1909,12 +2071,13 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         status = L10n.tr("mac.status.stopped")
     }
 
-    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, let encoder else { return }
+    private func captured(_ sampleBuffer: CMSampleBuffer) {
+        // macOS 13 also reports, with no picture, every time that nothing has changed.
+        guard let encoder, CMSampleBufferGetImageBuffer(sampleBuffer) != nil else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        // Capture reports a picture only when it changes, so one left out here is sent once
-        // nothing newer has come. It might be the last for a long time.
-        latest = CMSampleBufferGetImageBuffer(sampleBuffer) == nil ? latest : (sampleBuffer, now)
+        // A picture left out here is sent once nothing newer has come. It might be the last for
+        // a long time.
+        latest = (sampleBuffer, now)
         latestIsHeld = true
         refinements = 0
         refineTimer?.schedule(deadline: .now() + 0.05)
@@ -1935,7 +2098,12 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             loggedFrameEncoder = ObjectIdentifier(encoder)
             let format = CVPixelBufferGetPixelFormatType(pixel)
             let code = String(bytes: (0..<4).map { UInt8(truncatingIfNeeded: format >> (24 - $0 * 8)) }, encoding: .ascii) ?? "?"
-            let transfer = CVBufferCopyAttachment(pixel, kCVImageBufferTransferFunctionKey, nil) as? String ?? "none"
+            let key = kCVImageBufferTransferFunctionKey
+            let transfer = if #available(macOS 12, *) {
+                CVBufferCopyAttachment(pixel, key, nil) as? String ?? "none"
+            } else {
+                CVBufferGetAttachment(pixel, key, nil)?.takeUnretainedValue() as? String ?? "none"
+            }
             linkLog.info("captured frame \(code, privacy: .public) transfer \(transfer, privacy: .public)")
         }
         if !onRemote { adaptBitRate(now: now) }
@@ -1944,18 +2112,6 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         } catch {
             DispatchQueue.main.async { [weak self] in self?.status = error.localizedDescription }
         }
-    }
-
-    /// How much of the screen is new in a picture, from 0 to 1.
-    private func changedShare(of sample: CMSampleBuffer) -> Double {
-        guard let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
-                            as? [[SCStreamFrameInfo: Any]])?.first,
-              let dirty = info[.dirtyRects] as? [Any], let pixel = CMSampleBufferGetImageBuffer(sample) else { return 0 }
-        let area = dirty.reduce(0.0) { sum, rect in
-            guard let rect = CGRect(dictionaryRepresentation: rect as! CFDictionary) else { return sum }
-            return sum + rect.width * rect.height
-        }
-        return min(1, area / Double(CVPixelBufferGetWidth(pixel) * CVPixelBufferGetHeight(pixel)))
     }
 
     /// Makes the video on a call smaller while much of it moves. Runs on the capture queue.
@@ -1997,6 +2153,7 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
             if let encoder { scaleVideo(encoder, changed: 0, at: now) }
         }
         guard let latest, let encoder else { self.latest = nil; return }
+        encoder.finish()
         let size = encoder.lastFrameBytes
         let isLeftOut = latestIsHeld || size == nil
         guard isLeftOut || encoder.scale < 1 || (onRemote && refinements < 8 && size ?? 0 > 8_000) else {
@@ -2130,31 +2287,10 @@ final class MacSession: NSObject, ObservableObject, SCStreamOutput, SCStreamDele
         }
     }
 
-    /// While a driver is replaced, macOS gives the touch, pen and trackpad devices its generic HID driver,
-    /// which stays after the new one is active; fresh devices are matched by the new driver.
-    func reattachTouch() {
-        guard displayID != 0, touchDevice != nil else { return }
-        let id = displayID
-        touchDevice = nil
-        penDevice = nil
-        Task { @MainActor [remoteInput] in await remoteInput?.remakeTrackpad() }
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard let self, self.displayID == id, self.touchDevice == nil,
-                  let device = CoreTouchDevice(displayID: id) else { return }
-            await device.activate()
-            self.touchDevice = device
-            if let pen = CorePenDevice() {
-                await pen.activate()
-                self.penDevice = pen
-            }
-            linkLog.info("touch and pen devices made again for the new driver")
-        }
-    }
-
     private func applyPen(_ samples: [PenSample]) {
-        guard let penDevice, displayID != 0 else { return }
+        guard displayID != 0 else { return }
         let screen = CGDisplayBounds(displayID)
+        guard let penDevice else { return }
         let previous = hidSending
         hidSending = Task { @MainActor [weak self] in
             // In order, so a lift is never overtaken by the next stroke.

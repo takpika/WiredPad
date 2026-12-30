@@ -176,7 +176,7 @@ private struct PadConnectedView: View {
                 let metrics = metrics(arrangement, on: screen, edges: edges, safe: safe, fold: fold)
                 let top = screen.size.height - edges.bottom - metrics.height
                 let besideTrackpad = camera.map { $0.maxY > top + metrics.keyboardHeight } ?? false
-                InputDeck(layout: deck.keyboard, metrics: metrics, camera: camera?.offsetBy(dx: 0, dy: -top),
+                InputDeck(layout: deck.keyboard, capsLock: session.capsLock, metrics: metrics, camera: camera?.offsetBy(dx: 0, dy: -top),
                           trackpadEdges: besideTrackpad ? EdgeInsets(top: 0, leading: safe.leading,
                                                                      bottom: 0, trailing: safe.trailing) : EdgeInsets(),
                           pointsPerInch: PadSession.pointsPerInch,
@@ -379,6 +379,7 @@ private struct PadWaitingView: View {
                 .buttonStyle(.bordered)
             Button("ipad.pair.allow") { session.answerPairing(true) }
                 .buttonStyle(.borderedProminent)
+                .foregroundStyle(.black)
         }
         .tint(.white)
         .controlSize(.large)
@@ -471,6 +472,8 @@ final class PadSession: ObservableObject {
     @Published var captureStopped = false
     /// The keyboard and trackpad to show, once the Mac has said so.
     @Published private(set) var deck: Deck?
+    /// Whether caps lock is on, once the Mac has said so. WiredPad 0.2 does not.
+    @Published private(set) var capsLock: Bool?
     @Published private(set) var pairingPrompt: PairingPrompt?
     @Published private(set) var pairedMacs: [PairingStore.Peer] = []
     private var macVideoStatus = L10n.tr("mac.telemetry.waiting")
@@ -871,6 +874,12 @@ final class PadSession: ObservableObject {
         created.onLinksChanged = { [weak self] status in
             DispatchQueue.main.async { self?.linksChanged(status) }
         }
+        created.onGoodbye = { [weak self, weak created] in
+            DispatchQueue.main.async {
+                guard let self, let created, self.session === created else { return }
+                self.endSession(status: L10n.tr("ipad.status.disconnected"))
+            }
+        }
         session = created
         macWantsPeerToPeer = false
         updatePeerToPeer()
@@ -971,7 +980,7 @@ final class PadSession: ObservableObject {
         guard !status.usb, !status.wifi, session != nil else { return }
         let work = DispatchWorkItem { [weak self] in self?.endSession(status: L10n.tr("ipad.status.disconnected")) }
         linklessEnd = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + WireSession.patience, execute: work)
     }
 
     private func endSession(status newStatus: String? = nil) {
@@ -990,6 +999,7 @@ final class PadSession: ObservableObject {
         stopBatteryReporting()
         captureStopped = false
         deck = nil
+        capsLock = nil
         if isSoundOutput { stopSharingVolume() }
         isSoundOutput = false
         soundPlayer.stop()
@@ -1343,6 +1353,11 @@ final class PadSession: ObservableObject {
             DispatchQueue.main.async {
                 guard self.session === session, self.connected else { return }
                 self.deck = deck
+            }
+        } else if type == WireType.capsLock.rawValue, let flag = data.first {
+            DispatchQueue.main.async {
+                guard self.session === session, self.connected else { return }
+                self.capsLock = flag == 1
             }
         } else if type == WireType.capture.rawValue, let flag = data.first {
             DispatchQueue.main.async { self.captureStopped = flag == 0 }

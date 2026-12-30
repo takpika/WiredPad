@@ -16,8 +16,9 @@ final class NetworkHintWatcher: NSObject, CBCentralManagerDelegate, CBPeripheral
         devices.contains { $0.value.uuidString == deviceID && peripherals[$0.key]?.state == .connected }
     }
 
+    /// Only once Bluetooth is allowed, since using it is what makes macOS ask.
     func start() {
-        guard central == nil else { return }
+        guard central == nil, CBManager.authorization == .allowedAlways else { return }
         central = CBCentralManager(delegate: self, queue: .main)
     }
 

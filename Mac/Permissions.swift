@@ -1,9 +1,9 @@
 import AppKit
+import AVFoundation
 import CoreBluetooth
 import CoreGraphics
 import dnssd
 import Network
-import ServiceManagement
 import SwiftUI
 
 /// What WiredPad needs from macOS besides the driver, each with its state and the way to grant
@@ -24,6 +24,8 @@ final class Permissions: NSObject, ObservableObject, CBCentralManagerDelegate {
     @Published private(set) var screenRecording = State.notAsked
     @Published private(set) var localNetwork = State.notAsked
     @Published private(set) var bluetooth = State.notAsked
+    /// For the sound on macOS 12 only.
+    @Published private(set) var microphone = State.notAsked
     @Published private(set) var openAtLogin = State.notAsked
     /// Screen Recording was granted in System Settings while the app ran: macOS applies it from
     /// the next launch.
@@ -46,9 +48,14 @@ final class Permissions: NSObject, ObservableObject, CBCentralManagerDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "WiredPad.askedLocalNetwork") }
     }
 
+    /// Before macOS 15 every app may use the local network.
+    static let asksForLocalNetwork: Bool = if #available(macOS 15, *) { true } else { false }
+
     private var networkProbe: NWBrowser?
     private var bluetoothProbe: CBCentralManager?
     private var activeObserver: NSObjectProtocol?
+    /// Runs when Bluetooth is allowed while the app runs.
+    var onBluetoothAllowed: (() -> Void)?
 
     override init() {
         super.init()
@@ -59,26 +66,36 @@ final class Permissions: NSObject, ObservableObject, CBCentralManagerDelegate {
     }
 
     func refresh() {
-        let screen = CGPreflightScreenCaptureAccess()
+        let screen = ScreenRecording.allowed
         screenRecording = screen ? .granted : askedScreenRecording ? .denied : .notAsked
         if screen { screenRecordingNeedsRelaunch = false }
 
         switch CBManager.authorization {
-        case .allowedAlways: bluetooth = .granted
+        case .allowedAlways:
+            if bluetooth != .granted { onBluetoothAllowed?() }
+            bluetooth = .granted
         case .denied, .restricted: bluetooth = .denied
         default: bluetooth = bluetoothProbe == nil ? .notAsked : .waiting
         }
 
-        switch SMAppService.mainApp.status {
-        case .enabled: openAtLogin = .granted
-        case .requiresApproval: openAtLogin = .waiting
-        default: openAtLogin = .notAsked
+        if RemoteSpeaker.needsMicrophone {
+            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            case .authorized: microphone = .granted
+            case .denied, .restricted: microphone = .denied
+            default: microphone = .notAsked
+            }
+        }
+
+        switch LoginItem.state {
+        case .on: openAtLogin = .granted
+        case .awaitingApproval: openAtLogin = .waiting
+        case .off: openAtLogin = .notAsked
         }
 
         // macOS has no call that reads the local network permission, so a browse for WiredPad's
         // own service tells: it waits with a policy error while the permission is not there. It
         // starts only once the question is expected, since the first browse is what asks it.
-        if askedLocalNetwork || Self.setupDone { watchLocalNetwork() }
+        if askedLocalNetwork || Self.setupDone || !Self.asksForLocalNetwork { watchLocalNetwork() }
     }
 
     // MARK: Asking
@@ -90,7 +107,7 @@ final class Permissions: NSObject, ObservableObject, CBCentralManagerDelegate {
         } else {
             askedScreenRecording = true
             // Shows macOS's question the first time; afterwards it only returns.
-            _ = CGRequestScreenCaptureAccess()
+            ScreenRecording.ask()
             screenRecordingNeedsRelaunch = true
         }
         refresh()
@@ -112,28 +129,44 @@ final class Permissions: NSObject, ObservableObject, CBCentralManagerDelegate {
             return
         }
         guard bluetoothProbe == nil else { return }
-        // Making a central manager is what asks; the app's own watcher then finds it allowed.
+        // Making a central manager is what asks.
         bluetoothProbe = CBCentralManager(delegate: self, queue: .main)
         refresh()
     }
 
+    func requestMicrophone() {
+        if microphone == .denied {
+            openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+            return
+        }
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
+            DispatchQueue.main.async { self?.refresh() }
+        }
+    }
+
     func setOpenAtLogin(_ on: Bool) {
         do {
-            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            try LoginItem.set(on)
         } catch {
             linkLog.error("open at login: \(error.localizedDescription, privacy: .public)")
         }
         refresh()
-        if openAtLogin == .waiting { SMAppService.openSystemSettingsLoginItems() }
+        if openAtLogin == .waiting { LoginItem.openSettings() }
     }
 
     func openLoginItemsSettings() {
-        SMAppService.openSystemSettingsLoginItems()
+        LoginItem.openSettings()
     }
 
-    /// Driver extensions are allowed under General › Login Items & Extensions.
+    /// Where drivers are allowed: Login Items & Extensions, and in Privacy & Security before macOS 15.
     func openDriverSettings() {
-        openSystemSettings("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+        if #available(macOS 15, *) {
+            openSystemSettings("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+        } else if #available(macOS 13, *) {
+            openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Security")
+        } else {
+            openSystemSettings("x-apple.systempreferences:com.apple.preference.security?General")
+        }
     }
 
     /// Starts this app again, for Screen Recording granted while it ran to take effect.
@@ -175,6 +208,41 @@ final class Permissions: NSObject, ObservableObject, CBCentralManagerDelegate {
     }
 }
 
+/// Screen Recording's own calls came with macOS 11, though the headers say 10.15, so they are
+/// looked up as the app runs.
+private enum ScreenRecording {
+    private typealias Call = @convention(c) () -> Bool
+
+    private static func call(_ name: String) -> Call? {
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), name).map { unsafeBitCast($0, to: Call.self) }
+    }
+
+    static var allowed: Bool {
+        if let call = call("CGPreflightScreenCaptureAccess") { return call() }
+        // macOS 10.15 tells the titles of other apps' windows only to those who may see them. The
+        // Dock's are told to everyone.
+        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[CFString: Any]] ?? []
+        return windows.contains { window in
+            guard window[kCGWindowName] != nil, let owner = window[kCGWindowOwnerPID] as? pid_t,
+                  owner != ProcessInfo.processInfo.processIdentifier,
+                  let app = NSRunningApplication(processIdentifier: owner) else { return false }
+            return app.bundleIdentifier != "com.apple.dock"
+        }
+    }
+
+    /// Shows macOS's question the first time.
+    static func ask() {
+        if let call = call("CGRequestScreenCaptureAccess") {
+            _ = call()
+        } else {
+            // Trying to capture the screen is what asks.
+            _ = CGDisplayStream(dispatchQueueDisplay: CGMainDisplayID(), outputWidth: 1, outputHeight: 1,
+                                pixelFormat: Int32(kCVPixelFormatType_32BGRA), properties: nil,
+                                queue: .main) { _, _, _, _ in }
+        }
+    }
+}
+
 // MARK: - Views
 
 /// A permission's row: its name and state on the left, the way to grant it on the right. A green
@@ -187,7 +255,7 @@ struct PermissionRow<Action: View>: View {
     @ViewBuilder let action: () -> Action
 
     var body: some View {
-        LabeledContent {
+        LabeledRow {
             if !granted { action() }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -196,7 +264,7 @@ struct PermissionRow<Action: View>: View {
                     .frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                    Text(detail).font(.caption).secondaryColor()
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -213,29 +281,27 @@ struct PermissionSections<Middle: View>: View {
     @ViewBuilder var middle: () -> Middle
 
     var body: some View {
-        Section {
-            if driver.state != .notBundled {
-                PermissionRow(title: "permission.driver", detail: driverDetail, granted: driver.state == .on,
-                              required: true) {
-                    switch driver.state {
-                    case .awaitingApproval:
-                        Button("permission.open") { permissions.openDriverSettings() }
-                    case .outdated:
-                        Button("permission.update") { driver.activate() }
-                    case .rebootNeeded:
-                        EmptyView()
-                    default:
-                        Button("permission.allow") { driver.activate() }
-                    }
+        FormSection {
+            PermissionRow(title: "permission.driver", detail: driverDetail, granted: driver.state == .on,
+                          required: true) {
+                switch driver.state {
+                case .awaitingApproval:
+                    Button(L10n.tr("permission.open")) { permissions.openDriverSettings() }
+                case .outdated:
+                    Button("permission.update") { driver.activate() }
+                case .rebootNeeded, .notBundled:
+                    EmptyView()
+                default:
+                    Button("permission.allow") { driver.activate() }
                 }
             }
             PermissionRow(title: "permission.screen", detail: screenDetail,
                           granted: permissions.screenRecording == .granted, required: true) {
                 if permissions.screenRecordingNeedsRelaunch && permissions.screenRecording != .notAsked {
-                    Button("permission.open") { permissions.requestScreenRecording() }
+                    Button(L10n.tr("permission.open")) { permissions.requestScreenRecording() }
                     Button("permission.relaunch") { permissions.relaunch() }
                 } else {
-                    Button(permissions.screenRecording == .denied ? "permission.open" : "permission.allow") {
+                    Button(permissions.screenRecording == .denied ? L10n.tr("permission.open") : L10n.tr("permission.allow")) {
                         permissions.requestScreenRecording()
                     }
                 }
@@ -246,13 +312,15 @@ struct PermissionSections<Middle: View>: View {
 
         middle()
 
-        Section {
-            PermissionRow(title: "permission.network",
-                          detail: detail(permissions.localNetwork, L10n.tr("permission.network.note", deviceNoun)),
-                          granted: permissions.localNetwork == .granted) {
-                if permissions.localNetwork != .waiting {
-                    Button(permissions.localNetwork == .denied ? "permission.open" : "permission.allow") {
-                        permissions.requestLocalNetwork()
+        FormSection {
+            if Permissions.asksForLocalNetwork {
+                PermissionRow(title: "permission.network",
+                              detail: detail(permissions.localNetwork, L10n.tr("permission.network.note", deviceNoun)),
+                              granted: permissions.localNetwork == .granted) {
+                    if permissions.localNetwork != .waiting {
+                        Button(permissions.localNetwork == .denied ? L10n.tr("permission.open") : L10n.tr("permission.allow")) {
+                            permissions.requestLocalNetwork()
+                        }
                     }
                 }
             }
@@ -260,7 +328,7 @@ struct PermissionSections<Middle: View>: View {
                           detail: detail(permissions.bluetooth, L10n.tr("permission.bluetooth.note", deviceNoun)),
                           granted: permissions.bluetooth == .granted) {
                 if permissions.bluetooth != .waiting {
-                    Button(permissions.bluetooth == .denied ? "permission.open" : "permission.allow") {
+                    Button(permissions.bluetooth == .denied ? L10n.tr("permission.open") : L10n.tr("permission.allow")) {
                         permissions.requestBluetooth()
                     }
                 }
@@ -269,20 +337,21 @@ struct PermissionSections<Middle: View>: View {
             Text("permission.section.wifi")
         } footer: {
             Text(L10n.tr("permission.section.wifi.note", deviceNoun))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).secondaryColor()
         }
 
-        SoundDriverSection(driver: .shared, deviceNoun: deviceNoun)
+        SoundDriverSection(driver: .shared, permissions: permissions, deviceNoun: deviceNoun)
 
-        Section {
+        FormSection {
             Toggle(isOn: Binding(get: { permissions.openAtLogin != .notAsked },
                                  set: { permissions.setOpenAtLogin($0) })) {
                 Text("permission.login")
                 Text(permissions.openAtLogin == .waiting ? L10n.tr("permission.login.waiting")
                      : L10n.tr("permission.login.note"))
+                    .switchNote()
             }
             if permissions.openAtLogin == .waiting {
-                Button("permission.open") { permissions.openLoginItemsSettings() }
+                Button(L10n.tr("permission.open")) { permissions.openLoginItemsSettings() }
             }
         }
     }
@@ -290,10 +359,14 @@ struct PermissionSections<Middle: View>: View {
     private var driverDetail: String {
         switch driver.state {
         case .on: return L10n.tr("permission.driver.on")
-        case .awaitingApproval: return L10n.tr("permission.driver.approval")
-        case .outdated: return L10n.tr("permission.driver.outdated")
+        case .awaitingApproval:
+            if #available(macOS 15, *) { return L10n.tr("permission.driver.approval") }
+            return L10n.tr("permission.driver.approval.privacy")
+        case .outdated: return driver.failure ?? L10n.tr("permission.driver.outdated")
         case .rebootNeeded: return L10n.tr("permission.driver.reboot")
-        default: return L10n.tr("permission.driver.note", deviceNoun)
+        case .notBundled: return L10n.tr("driver.error.notbundled")
+        case .off, .unknown:
+            return driver.failure ?? L10n.tr(CoreTouchDevice.isUseful ? "permission.driver.note.touch" : "permission.driver.note", deviceNoun)
         }
     }
 
@@ -325,14 +398,26 @@ extension PermissionSections where Middle == EmptyView {
 /// The audio driver, which nothing else needs: the way to install it, and to remove it again.
 private struct SoundDriverSection: View {
     @ObservedObject var driver: AudioDriverInstaller
+    @ObservedObject var permissions: Permissions
     let deviceNoun: String
 
     var body: some View {
         if driver.state != .notBundled {
-            Section {
+            FormSection {
                 PermissionRow(title: "sound.driver", detail: detail, granted: driver.state == .on) {
                     Button(driver.state == .outdated ? "permission.update" : "sound.driver.install") { driver.install() }
                         .disabled(driver.working)
+                }
+                if RemoteSpeaker.needsMicrophone {
+                    PermissionRow(title: "permission.microphone",
+                                  detail: permissions.microphone == .granted ? L10n.tr("permission.granted")
+                                      : permissions.microphone == .denied ? L10n.tr("permission.denied")
+                                      : L10n.tr("permission.microphone.note", deviceNoun),
+                                  granted: permissions.microphone == .granted) {
+                        Button(permissions.microphone == .denied ? L10n.tr("permission.open") : L10n.tr("permission.allow")) {
+                            permissions.requestMicrophone()
+                        }
+                    }
                 }
                 if driver.state == .on {
                     Button("sound.driver.remove") { driver.remove() }
@@ -342,7 +427,7 @@ private struct SoundDriverSection: View {
                 Text("sound.section")
             } footer: {
                 if let error = driver.error {
-                    Text(error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(error).font(.caption).secondaryColor().selectable()
                 }
             }
         }
@@ -352,7 +437,9 @@ private struct SoundDriverSection: View {
         switch driver.state {
         case .on: return L10n.tr("sound.driver.on", deviceNoun)
         case .outdated: return L10n.tr("permission.driver.outdated")
-        default: return L10n.tr("sound.driver.note", deviceNoun)
+        default:
+            if #available(macOS 14.2, *) { return L10n.tr("sound.driver.note", deviceNoun) }
+            return L10n.tr("sound.driver.note.needed", deviceNoun)
         }
     }
 }
@@ -364,12 +451,12 @@ struct RefreshingPermissions: ViewModifier {
     let driver: DriverExtensionController
 
     func body(content: Content) -> some View {
-        content.task {
+        content.whileShown {
             while !Task.isCancelled {
                 permissions.refresh()
                 driver.refresh()
                 AudioDriverInstaller.shared.refresh()
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
     }
@@ -383,19 +470,19 @@ struct SetupView: View {
     @ObservedObject var model: MacSession
     @ObservedObject var permissions: Permissions
     @ObservedObject var driver: DriverExtensionController
-    @Environment(\.dismissWindow) private var dismissWindow
+    let close: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            Form {
-                Section {
+            GroupedForm {
+                FormSection {
                     HStack(spacing: 14) {
                         Image(nsImage: NSApp.applicationIconImage)
                             .resizable()
                             .frame(width: 48, height: 48)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("setup.title").font(.headline)
-                            Text(L10n.tr("setup.detail", model.deviceNoun)).font(.callout).foregroundStyle(.secondary)
+                            Text(L10n.tr("setup.detail", model.deviceNoun)).font(.callout).secondaryColor()
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -403,7 +490,7 @@ struct SetupView: View {
                 }
 
                 PermissionSections(permissions: permissions, driver: driver, deviceNoun: model.deviceNoun) {
-                    Section {
+                    FormSection {
                         PermissionRow(title: LocalizedStringKey(L10n.tr("setup.connect", model.deviceNoun)),
                                       detail: connectDetail, granted: model.running, required: true) {
                             if !model.connecting {
@@ -415,13 +502,11 @@ struct SetupView: View {
                     }
                 }
             }
-            .formStyle(.grouped)
 
             Divider()
             HStack {
                 Spacer()
-                Button(allRequired ? "setup.done" : "setup.later") { finish() }
-                    .keyboardShortcut(.defaultAction)
+                DefaultButton(title: L10n.tr(allRequired ? "setup.done" : "setup.later")) { finish() }
             }
             .padding(14)
         }
@@ -431,8 +516,7 @@ struct SetupView: View {
     }
 
     private var allRequired: Bool {
-        (driver.state == .on || driver.state == .notBundled) && permissions.screenRecording == .granted
-            && model.running
+        !missingRequiredPermission(driver: driver, permissions: permissions) && driver.state != .unknown && model.running
     }
 
     private var connectDetail: String {
@@ -443,7 +527,7 @@ struct SetupView: View {
 
     private func finish() {
         finishWithoutClosing()
-        dismissWindow(id: SetupView.windowID)
+        close()
     }
 
     /// Closing the window by any way counts as done: the setup does not come back on its own,
@@ -454,6 +538,4 @@ struct SetupView: View {
         permissions.refresh()
         if !model.running && !model.connecting { model.start() }
     }
-
-    static let windowID = "setup"
 }

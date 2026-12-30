@@ -1,4 +1,3 @@
-import CoreHID
 import Foundation
 
 extension KeyboardLayout.Shape {
@@ -14,8 +13,8 @@ extension KeyboardLayout.Shape {
 
 /// The keyboard on the iPad's screen. macOS's own HID driver handles it like any keyboard, so
 /// input methods, shortcuts, and key repeat are the Mac's.
-final class CoreKeyboardDevice: HIDVirtualDeviceDelegate, @unchecked Sendable {
-    private let device: HIDVirtualDevice
+final class CoreKeyboardDevice: @unchecked Sendable {
+    private let device: VirtualHIDDevice
 
     init?(shape: KeyboardLayout.Shape) {
         // Report 1 is the boot keyboard's layout with one bit per key instead of six slots.
@@ -31,27 +30,22 @@ final class CoreKeyboardDevice: HIDVirtualDeviceDelegate, @unchecked Sendable {
             0x95, 0x01, 0x81, 0x02, 0x75, 0x07, 0x81, 0x03,
             0xC0
         ])
-        let properties = HIDVirtualDevice.Properties(
+        let properties = VirtualHIDDevice.Properties(
             descriptor: descriptor,
             vendorID: 0x5750,
             productID: 5,
             product: "WiredPad Keyboard",
-            manufacturer: "WiredPad",
             // Without a country macOS opens its keyboard setup to ask for the shape.
-            localizationCode: { switch shape {
-                case .ansi: .unitedStates
-                case .iso: .unitedKingdom
-                case .jis: .japan
-            } }(),
+            shape: shape,
             // The country alone leaves the keyboard an ANSI one, with other symbols on some keys.
-            extraProperties: ["alt_handler_id": NSNumber(value: shape.keyboardType)]
+            extra: ["alt_handler_id": NSNumber(value: shape.keyboardType)]
         )
-        guard let device = HIDVirtualDevice(properties: properties) else { return nil }
+        guard let device = VirtualHIDDevice(properties) else { return nil }
         self.device = device
     }
 
     func activate() async {
-        await device.activate(delegate: WeakHIDDelegate(self))
+        await device.activate()
     }
 
     func send(_ usages: Set<Int>) async throws {
@@ -64,24 +58,17 @@ final class CoreKeyboardDevice: HIDVirtualDeviceDelegate, @unchecked Sendable {
             default: break
             }
         }
-        try await device.dispatchInputReport(data: Data(report), timestamp: SuspendingClock().now)
+        try await device.send(Data(report))
     }
 
     func sendGlobe(_ down: Bool) async throws {
-        try await device.dispatchInputReport(data: Data([2, down ? 1 : 0]), timestamp: SuspendingClock().now)
-    }
-
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedSetReportRequestOfType type: HIDReportType, id: HIDReportID?, data: Data) async throws {}
-
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedGetReportRequestOfType type: HIDReportType, id: HIDReportID?, maxSize: Int) async throws -> Data {
-        Data()
+        try await device.send(Data([2, down ? 1 : 0]))
     }
 }
 
-/// The trackpad on the iPad's screen. Report 4 is a plain mouse, which works even without the
-/// WiredPad driver; the driver turns the others into the scroll and gesture events a trackpad
-/// sends, which no standard report carries.
-final class CoreTrackpadDevice: HIDVirtualDeviceDelegate, @unchecked Sendable {
+/// The trackpad on the iPad's screen. Report 4 is a plain mouse; the driver turns the others into
+/// the scroll and gesture events a trackpad sends, which no standard report carries.
+final class CoreTrackpadDevice: @unchecked Sendable {
     /// Counts per inch, the resolution macOS gives its own trackpads.
     static let resolution = 400.0
 
@@ -95,22 +82,21 @@ final class CoreTrackpadDevice: HIDVirtualDeviceDelegate, @unchecked Sendable {
         case none = 0, changed = 1, began = 2, ended = 4
     }
 
-    private let device: HIDVirtualDevice
+    private let device: VirtualHIDDevice
 
     init?() {
-        let properties = HIDVirtualDevice.Properties(
+        let properties = VirtualHIDDevice.Properties(
             descriptor: WiredPadTrackpadReportDescriptor() as Data,
             vendorID: 0x5750,
             productID: 4,
-            product: "WiredPad Trackpad",
-            manufacturer: "WiredPad"
+            product: "WiredPad Trackpad"
         )
-        guard let device = HIDVirtualDevice(properties: properties) else { return nil }
+        guard let device = VirtualHIDDevice(properties) else { return nil }
         self.device = device
     }
 
     func activate() async {
-        await device.activate(delegate: WeakHIDDelegate(self))
+        await device.activate()
     }
 
     /// Counts moved and the buttons now down.
@@ -143,12 +129,6 @@ final class CoreTrackpadDevice: HIDVirtualDeviceDelegate, @unchecked Sendable {
     }
 
     private func send(_ report: [UInt8]) async throws {
-        try await device.dispatchInputReport(data: Data(report), timestamp: SuspendingClock().now)
-    }
-
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedSetReportRequestOfType type: HIDReportType, id: HIDReportID?, data: Data) async throws {}
-
-    func hidVirtualDevice(_ device: HIDVirtualDevice, receivedGetReportRequestOfType type: HIDReportType, id: HIDReportID?, maxSize: Int) async throws -> Data {
-        Data()
+        try await device.send(Data(report))
     }
 }

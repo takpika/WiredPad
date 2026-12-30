@@ -34,8 +34,8 @@ final class DisplayMemory {
 
     /// The resolutions to try at a size: the chosen one, then twice the pixels for each point.
     func modes(at size: DisplaySize) -> [DisplaySize] {
-        guard let chosen = kept[others]?.modes[Self.name(size)], chosen != size else { return [size] }
-        return [chosen, size]
+        guard let chosen = kept[others]?.modes[Self.name(size)], chosen != size.usable else { return [size.usable] }
+        return [chosen, size.usable]
     }
 
     /// Call when the app has given the display a size.
@@ -101,5 +101,26 @@ final class DisplayMemory {
         return ids.prefix(Int(count)).filter { $0 != display }
             .map { "\(CGDisplayVendorNumber($0))-\(CGDisplayModelNumber($0))-\(CGDisplaySerialNumber($0))" }
             .sorted().joined(separator: " ")
+    }
+}
+
+extension DisplaySize {
+    /// From macOS 27 on a display can be as small as the area beside the device's keyboard.
+    static let anyIsUsable: Bool = if #available(macOS 27, *) { true } else { false }
+
+    /// The size to give the display for video of this size. Older versions of macOS refuse to have
+    /// a desktop on a display of less than 800 by 540 points. They get a larger one of the same
+    /// shape, which the video then shows smaller.
+    var usable: DisplaySize {
+        let long = max(logicalWidth, logicalHeight), short = min(logicalWidth, logicalHeight)
+        let most = Double(Self.limit) / 2 / Double(long)
+        let scale = min(most, max(800 / Double(long), 540 / Double(short)))
+        guard !Self.anyIsUsable, scale > 1 else { return self }
+        // The long side follows the short one, to keep the shape as exact as can be.
+        let newShort = (Double(short) * scale).rounded(scale < most ? .up : .down)
+        let newLong = (newShort * Double(long) / Double(short)).rounded()
+        let wide = Int(logicalWidth > logicalHeight ? newLong : newShort)
+        let high = Int(logicalWidth > logicalHeight ? newShort : newLong)
+        return DisplaySize(width: wide * 2, height: high * 2, logicalWidth: wide, logicalHeight: high)
     }
 }

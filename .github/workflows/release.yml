@@ -73,7 +73,7 @@ jobs:
           WIREPAD_BUNDLE_PREFIX: jp.takpika.wiredpad
           WIREPAD_TEAM_ID: 7X8BLQTS87
           WIREPAD_DRIVER_PROFILE: WiredPad Driver Developer ID
-          WIREPAD_HOST_PROFILE: WiredPad Mac Developer ID
+          WIREPAD_HOST_PROFILE: WiredPad Mac Developer ID UserClient
           WIREPAD_SIGNING_IDENTITY: 51E4249C3654C0D1F1748AD2F89D1E3A5FD2030A
           WIREPAD_NOTARY_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           WIREPAD_NOTARY_ISSUER: ${{ secrets.ASC_ISSUER }}
