@@ -1,6 +1,6 @@
 # App Store 掲載情報の案（iPad・iPhone 版）
 
-キーワードは 0.1 から同じ。0.3 で、説明の「必要なもの」を新しい対応 macOS に直し、iPhone の2枚目の画像を新しいキーボードにした。画像は `shots/`（作る: render.py、上げる: upload.py）。
+キーワードは 0.1 から同じ。0.3 で、説明の「必要なもの」を新しい対応 macOS に直し、iPad・iPhone Duo・iPhone の2枚目の画像を新しいキーボードにした。画像は `shots/`（作る: render.py、上げる: upload.py）。
 
 ## 日本語
 
