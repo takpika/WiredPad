@@ -1,5 +1,5 @@
 """Puts the rendered images on App Store Connect, replacing the ones in the same sets.
-usage: upload.py VERSION_ID OUT_DIR   (ASC_KEY, ASC_KEY_ID, ASC_ISSUER in the environment)
+usage: upload.py VERSION_ID OUT_DIR [ipad|duo|iphone]...   (ASC_KEY, ASC_KEY_ID, ASC_ISSUER in the environment)
 Needs asc.py, a small App Store Connect API client, from the appstore-listing-ja skill."""
 import concurrent.futures as cf, hashlib, pathlib, sys, time, urllib.request
 sys.path.insert(0, str(pathlib.Path.home() / ".claude/skills/appstore-listing-ja/scripts"))
@@ -39,7 +39,7 @@ def fill(lang, loc, kind):
 locs = {l["attributes"]["locale"][:2]: l["id"] for l in call("GET", f"/v1/appStoreVersions/{version}/appStoreVersionLocalizations")["data"]}
 ok = True
 with cf.ThreadPoolExecutor(6) as pool:
-    for job in [pool.submit(fill, lang, loc, kind) for lang, loc in locs.items() for kind in TYPES]:
+    for job in [pool.submit(fill, lang, loc, kind) for lang, loc in locs.items() for kind in sys.argv[3:] or TYPES]:
         states, wanted = job.result(); print(*states, sep="\n")
         ok &= len(states) == wanted and all(s[1] == "COMPLETE" for s in states)
 sys.exit(not ok)
