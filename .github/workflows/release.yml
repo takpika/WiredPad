@@ -1,18 +1,32 @@
 name: Release
 
-# Push a tag like v0.1 to build the Mac app, sign it with Developer ID, notarize it and publish the
-# disk image as a GitHub release. The tag must match the version in Mac/Info.plist.
-# Run it by hand to do the same without publishing: the disk image is kept as an artifact.
+# Everything that goes out goes out from here. Push a tag like v0.1 to
+#   1. build the Mac app, sign it with Developer ID, notarize it and publish the disk image as a
+#      GitHub release, then
+#   2. build the iPad and iPhone app, upload it to App Store Connect and send it to App Review.
+# The tag must match the version in Mac/Info.plist and Pad/Info.plist.
 #
-# Secrets, in the environment "release" (they can sign and notarize this team's apps, nothing more):
+# Run it by hand to build both without publishing either: they are kept as artifacts. With "send",
+# the iPad and iPhone app goes to App Review, provided the Mac app of that version is already out.
+#
+# Secrets, in the environment "release" (they can sign, notarize and submit this team's apps):
 #   DEVELOPER_ID_P12, CERTIFICATE_PASSWORD   base64 of the certificate with its private key, and its password
 #   PROFILES_TGZ                             base64 of a .tar.gz holding the two Developer ID profiles
-#   ASC_KEY_P8, ASC_KEY_ID, ASC_ISSUER       App Store Connect API key, for the notary service
+#   ASC_KEY_P8, ASC_KEY_ID, ASC_ISSUER       App Store Connect API key (App Manager), for the notary
+#                                            service and the App Store
+#   DISTRIBUTION_P12, DISTRIBUTION_PASSWORD  base64 of the Apple Distribution certificate with its
+#                                            private key, and its password
+#   IOS_PROFILE                              base64 of the App Store profile
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      send:
+        description: Send the iPad and iPhone app to App Review
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -30,8 +44,10 @@ jobs:
       - name: Check that the tag matches the version
         if: github.ref_type == 'tag'
         run: |
-          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Mac/Info.plist)"
-          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME, but the app is $version"; exit 1; }
+          for app in Mac Pad; do
+            version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' $app/Info.plist)"
+            [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME, but $app/Info.plist says $version"; exit 1; }
+          done
 
       # A release page stays as it is, so it must not say anything that is only true today.
       - name: Check that the release notes will stay true
@@ -99,4 +115,96 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/asc.p8" "$RUNNER_TEMP/cert.p12"
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
+
+  ipad:
+    # The app needs the Mac app of the same version, so that one goes out first.
+    needs: mac
+    runs-on: xcode-27
+    environment: release
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      SEND: ${{ github.ref_type == 'tag' || inputs.send }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the Mac app is out
+        if: env.SEND == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Pad/Info.plist)"
+          gh release view "v$version" --json isDraft,assets -q '.isDraft or (.assets | length == 0)' | grep -qx false ||
+            { echo "WiredPad $version for the Mac is not published"; exit 1; }
+
+      - name: Import the certificate, the profile and the API key
+        env:
+          DISTRIBUTION_P12: ${{ secrets.DISTRIBUTION_P12 }}
+          DISTRIBUTION_PASSWORD: ${{ secrets.DISTRIBUTION_PASSWORD }}
+          IOS_PROFILE: ${{ secrets.IOS_PROFILE }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          [ -n "$DISTRIBUTION_P12" ] && [ -n "$DISTRIBUTION_PASSWORD" ] && [ -n "$IOS_PROFILE" ] ||
+            { echo "DISTRIBUTION_P12, DISTRIBUTION_PASSWORD or IOS_PROFILE is not registered"; exit 1; }
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf %s "$DISTRIBUTION_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$DISTRIBUTION_PASSWORD" -T /usr/bin/codesign -f pkcs12 -k "$keychain"
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+
+          profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          mkdir -p "$profiles" "$RUNNER_TEMP/keys"
+          printf %s "$IOS_PROFILE" | base64 --decode > "$RUNNER_TEMP/app.mobileprovision"
+          uuid="$(security cms -D -i "$RUNNER_TEMP/app.mobileprovision" | plutil -extract UUID raw -o - -)"
+          mv "$RUNNER_TEMP/app.mobileprovision" "$profiles/$uuid.mobileprovision"
+
+          (umask 077; printf %s "$ASC_KEY_P8" | base64 --decode > "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8")
+
+      # A build number may be used once. The time always gives a higher one, also when a job is run again.
+      - name: Build and sign
+        env:
+          WIREPAD_IOS_PROFILE: WiredPad iOS App Store
+        run: |
+          WIREPAD_BUILD="$(date -u +%Y%m%d%H%M)"
+          export WIREPAD_BUILD
+          echo "WIREPAD_BUILD=$WIREPAD_BUILD" >> "$GITHUB_ENV"
+          appstore/build.sh
+
+      - name: Keep the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: WiredPad-iOS
+          path: build/appstore/out/WiredPad.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload to App Store Connect
+        if: env.SEND == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: |
+          API_PRIVATE_KEYS_DIR="$RUNNER_TEMP/keys" xcrun altool --upload-app -t ios \
+            -f build/appstore/out/WiredPad.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER"
+
+      - name: Send to App Review
+        if: env.SEND == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER }}
+        run: ASC_KEY="$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8" python3 appstore/submit.py "$WIREPAD_BUILD" --submit
+
+      - name: Remove the keys
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/keys" "$RUNNER_TEMP/cert.p12"
           security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
