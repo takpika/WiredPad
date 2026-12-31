@@ -30,8 +30,8 @@ struct WiredPadPadApp: App {
                 }
             }
             .statusBarHidden()
-            .persistentSystemOverlays(.hidden)
-            .onChange(of: scenePhase) { _, phase in
+            .hidingSystemOverlays()
+            .onNew(scenePhase) { phase in
                 session.sceneChanged(phase)
             }
         }
@@ -143,8 +143,7 @@ private struct PadConnectedView: View {
         let arrangement = deck?.arrangement == .hidden && bent?.isLaptop == true ? .both : deck?.arrangement ?? .hidden
         // With nothing but the Mac's screen to show, there is nothing to divide.
         let fold = arrangement == .hidden ? nil : bent
-        let stack = fold?.isLaptop == false ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
-        return stack {
+        return halves(sideBySide: fold?.isLaptop == false) {
             ZStack {
                 TouchScreen(session: session) { points in
                     session.sendTouches(points)
@@ -255,14 +254,14 @@ private struct PadWelcomeView: View {
             ScrollView {
                 content.frame(maxWidth: .infinity, minHeight: screen.size.height)
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .scrollingOnlyIfNeeded()
         }
     }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 28) {
             VStack(alignment: .leading, spacing: 8) {
-                Image(systemName: "macbook.and.ipad")
+                Image.macAndDevice
                     .font(.system(size: 48, weight: .ultraLight))
                     .foregroundStyle(.white.opacity(0.6))
                     .padding(.bottom, 6)
@@ -345,10 +344,10 @@ private struct PadWaitingView: View {
     }
 
     @ViewBuilder private var waiting: some View {
-        Image(systemName: "macbook.and.ipad")
+        Image.macAndDevice
             .font(.system(size: 64, weight: .ultraLight))
             .foregroundStyle(.white.opacity(0.4))
-            .symbolEffect(.pulse)
+            .pulsing()
         VStack(spacing: 8) {
             Text(session.status)
                 .font(.title3.weight(.medium))
@@ -399,7 +398,7 @@ private struct PairedMacsView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        navigation {
             List {
                 Section {
                     ForEach(session.pairedMacs) { mac in
@@ -942,6 +941,13 @@ final class PadSession: ObservableObject {
             endSession()
             return
         }
+        // Before iOS 17 a video layer shows HDR without being asked to, where the device can. iOS 15
+        // does not say by how much; the Mac only looks whether this is more than 1.
+        let headroom: Double = if #available(iOS 17.0, *) {
+            Double(screen.potentialEDRHeadroom)
+        } else {
+            AVPlayer.eligibleForHDRPlayback ? 2 : 1
+        }
         // Even sizes, as the Mac requires, rounded like the canvas sizes; an iPhone's are odd.
         let hello = DisplayHello(width: Int(pixels.width) / 4 * 4, height: Int(pixels.height) / 4 * 4,
                                  logicalWidth: Int(max(logicalScreen.width, logicalScreen.height)),
@@ -950,7 +956,7 @@ final class PadSession: ObservableObject {
                                  hardwareDecoders: codecs,
                                  maximumFramesPerSecond: screen.maximumFramesPerSecond,
                                  pixelsPerInch: Self.screenPixelsPerInch(),
-                                 edrHeadroom: Double(screen.potentialEDRHeadroom),
+                                 edrHeadroom: headroom,
                                  wideColor: screen.traitCollection.displayGamut == .P3,
                                  deviceKind: UIDevice.current.userInterfaceIdiom == .phone ? "iPhone" : "iPad",
                                  biometry: Self.biometry(), showsDeck: true, playsSound: true, playsSoundFrames: true, folds: folds)
@@ -1047,8 +1053,8 @@ final class PadSession: ObservableObject {
         let identifier = withUnsafeBytes(of: &machine.machine) { bytes in
             String(cString: bytes.baseAddress!.assumingMemoryBound(to: CChar.self))
         }
-        // iPad mini 5, 6 and A17 Pro have 326 ppi; supported full-size iPads use 264 ppi.
-        if ["iPad11,1", "iPad11,2", "iPad14,1", "iPad14,2", "iPad16,1", "iPad16,2"]
+        // iPad mini 4, 5, 6 and A17 Pro have 326 ppi; supported full-size iPads use 264 ppi.
+        if ["iPad5,1", "iPad5,2", "iPad11,1", "iPad11,2", "iPad14,1", "iPad14,2", "iPad16,1", "iPad16,2"]
             .contains(identifier) { return 326 }
         return 264
     }
@@ -1570,7 +1576,7 @@ private final class TouchCanvas: UIView {
         // Video in a layer is tone mapped to SDR unless the layer asks for the full range.
         if #available(iOS 26.0, *) {
             videoLayer.preferredDynamicRange = .high
-        } else {
+        } else if #available(iOS 17.0, *) {
             videoLayer.wantsExtendedDynamicRangeContent = true
         }
         layer.addSublayer(videoLayer)

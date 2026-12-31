@@ -32,6 +32,7 @@ notarize() {
 
 "$project_root/DriverKitPrototype/build-bundled-app.sh"
 app="$WIREPAD_DERIVED_ROOT/Mac/Build/Products/Release/WiredPadMac.app"
+python3 "$project_root/DriverKitPrototype/check-older-macos.py" "$app/Contents/MacOS/WiredPadMac"
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
 
 # The app gets its own ticket, so that it opens without a network after it leaves the disk image.

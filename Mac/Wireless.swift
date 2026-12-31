@@ -27,11 +27,15 @@ final class WirelessDirectory: ObservableObject {
     /// which slows the Wi-Fi network, so it is on only while the iPad cannot be found otherwise.
     var peerToPeer = false {
         didSet {
-            guard peerToPeer != oldValue, sessionBrowser != nil else { return }
-            sessionBrowser?.cancel(); sessionBrowser = nil
-            pairingBrowser?.cancel(); pairingBrowser = nil
-            start()
+            if peerToPeer != oldValue { restart() }
         }
+    }
+
+    private func restart() {
+        guard sessionBrowser != nil else { return }
+        sessionBrowser?.cancel(); sessionBrowser = nil
+        pairingBrowser?.cancel(); pairingBrowser = nil
+        start()
     }
 
     func start() {
@@ -50,12 +54,22 @@ final class WirelessDirectory: ObservableObject {
         let parameters = NWParameters()
         parameters.includePeerToPeer = peerToPeer
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: type, domain: nil), using: parameters)
-        browser.browseResultsChangedHandler = { results, _ in
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, changes in
             let pads = results.compactMap { result -> NearbyPad? in
                 guard case let .bonjour(txt) = result.metadata, let id = txt["id"] else { return nil }
                 return NearbyPad(id: id, name: txt["name"] ?? id, endpoint: result.endpoint)
             }
             DispatchQueue.main.async { update(pads) }
+            // macOS 10.15 drops all it has found whenever the Mac's network changes and doesn't look
+            // again. A new search finds what is still there.
+            if #unavailable(macOS 11) {
+                let lost = changes.contains { if case .removed = $0 { return true } else { return false } }
+                DispatchQueue.main.async {
+                    guard lost, let self, let browser,
+                          browser === self.sessionBrowser || browser === self.pairingBrowser else { return }
+                    self.restart()
+                }
+            }
         }
         browser.stateUpdateHandler = { [weak browser] state in
             if case .failed = state {

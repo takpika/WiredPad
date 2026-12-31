@@ -6,9 +6,11 @@
 #include <DriverKit/IOLib.h>
 #include <DriverKit/IOBufferMemoryDescriptor.h>
 #include <DriverKit/IOMemoryMap.h>
+#include <DriverKit/IODispatchQueue.h>
 #include <DriverKit/OSArray.h>
 #include <DriverKit/OSBoolean.h>
 #include <DriverKit/OSData.h>
+#include <DriverKit/OSNumber.h>
 #include <DriverKit/OSDictionary.h>
 #include <DriverKit/OSSerialization.h>
 #include <DriverKit/OSString.h>
@@ -97,6 +99,16 @@ void WiredPadDeviceClient::free() {
 kern_return_t IMPL(WiredPadDeviceClient, Start) {
     // Stays as long as this does.
     ivars->provider = provider;
+    // The app's calls come on the usual queue. Newer macOS sees to that itself, but 10.15 ends a driver
+    // that gave their queue's name none.
+    IODispatchQueue *queue = nullptr;
+    kern_return_t result = CopyDispatchQueue(kIOServiceDefaultQueueName, &queue);
+    if (result == kIOReturnSuccess) result = SetDispatchQueue(kIOUserClientQueueNameExternalMethod, queue);
+    OSSafeReleaseNULL(queue);
+    if (result != kIOReturnSuccess) {
+        os_log(OS_LOG_DEFAULT, "WiredPadDevices no queue 0x%x", result);
+        return result;
+    }
     return Start(provider, SUPERDISPATCH);
 }
 
@@ -133,8 +145,10 @@ kern_return_t IMPL(WiredPadDeviceClient, Stop) {
 bool WiredPadDeviceClient::isOurApp() {
     OSDictionary *entitlements = nullptr, *properties = nullptr;
     if (ivars->provider->CopyProperties(&properties) != kIOReturnSuccess || !properties) return false;
-    OSString *const app = OSDynamicCast(OSString, properties->getObject("WiredPadApp"));
-    bool isOurs = !app || app->getLength() == 0;
+    OSObject *const named = properties->getObject("WiredPadApp");
+    OSString *const app = named ? OSDynamicCast(OSString, named) : nullptr;
+    // macOS 10.15 counts the zero at a string's end, so an empty one has a length of 1 there.
+    bool isOurs = !app || app->getLength() == 0 || app->getCStringNoCopy()[0] == 0;
     if (!isOurs && copyClientEntitlements
         && copyClientEntitlements(this, &entitlements, nullptr) == kIOReturnSuccess && entitlements) {
         OSString *const name = OSDynamicCast(OSString, entitlements->getObject("com.apple.application-identifier"));
@@ -187,18 +201,41 @@ kern_return_t WiredPadDeviceClient::ExternalMethod(uint64_t selector, IOUserClie
 
 OSDictionary *WiredPadDeviceClient::description() { return ivars->description; }
 
+/// What came out of a serialization lives in its bytes, which are the app's and go when its call ends.
+/// These are the kinds of values that a device's properties have.
+static OSDictionary *copied(OSDictionary *values) {
+    OSDictionary *copies = OSDictionary::withCapacity(values->getCount());
+    if (!copies) return nullptr;
+    values->iterateObjects(^bool(OSObject *key, OSObject *value) {
+        OSObject *copy = nullptr;
+        if (OSData *data = OSDynamicCast(OSData, value)) {
+            copy = OSData::withBytes(data->getBytesNoCopy(), data->getLength());
+        } else if (OSNumber *number = OSDynamicCast(OSNumber, value)) {
+            copy = OSNumber::withNumber(number->unsigned64BitValue(), 64);
+        } else if (OSString *text = OSDynamicCast(OSString, value)) {
+            copy = OSString::withCString(text->getCStringNoCopy(), text->getLength());
+        }
+        OSString *const name = OSDynamicCast(OSString, key);
+        if (name && copy) copies->setObject(name->getCStringNoCopy(), copy);
+        OSSafeReleaseNULL(copy);
+        return false;
+    });
+    return copies;
+}
+
 kern_return_t WiredPadDeviceClient::make(OSData *description) {
     if (ivars->description) return kIOReturnExclusiveAccess;
     OSSerialization *serialized = OSSerialization::createFromBytes(
         description->getBytesNoCopy(), description->getLength(), ^(const void *, size_t) {});
     OSObject *object = serialized ? serialized->copyObject() : nullptr;
-    // A copy, since what came out of the serialization may live in the app's bytes.
-    if (OSDictionary *values = OSDynamicCast(OSDictionary, object)) {
-        ivars->description = OSDictionary::withDictionary(values, values->getCount());
+    if (OSDictionary *values = object ? OSDynamicCast(OSDictionary, object) : nullptr) {
+        ivars->description = copied(values);
     }
     OSSafeReleaseNULL(object);
     OSSafeReleaseNULL(serialized);
-    if (!ivars->description || !OSDynamicCast(OSData, ivars->description->getObject(kIOHIDReportDescriptorKey))) {
+    // Every cast here is of something: of nothing, it ends the driver on macOS 10.15.
+    OSObject *const descriptor = ivars->description ? ivars->description->getObject(kIOHIDReportDescriptorKey) : nullptr;
+    if (!descriptor || !OSDynamicCast(OSData, descriptor)) {
         os_log(OS_LOG_DEFAULT, "WiredPadDevices no description in %zu bytes", description->getLength());
         return kIOReturnBadArgument;
     }

@@ -28,14 +28,16 @@ driver_entitlements="$derived_root/WiredPadTouchDriver.entitlements"
 mkdir -p "$derived_root"
 sed "s/\$(WIREPAD_DRIVER_BUNDLE_ID)/$driver_id/" "$project_root/Mac/WiredPadMac-DriverKit.entitlements" > "$entitlements"
 cp "$driver_root/WiredPadTouchDriver.entitlements" "$driver_entitlements"
+# Xcode adds these by itself, but the app is signed again below. Without them macOS 10.15 does not look
+# into the profile and refuses to open the app.
+/usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $WIREPAD_TEAM_ID.$host_id" \
+  -c "Add :com.apple.developer.team-identifier string $WIREPAD_TEAM_ID" "$entitlements"
 app_identifier=
 if [[ "$configuration" != Release ]]; then
   # Apple allows an app a certain driver only on request, also for development. A development driver
   # is open to every app instead, and turns away those of another team or name than this one.
   app_identifier="$WIREPAD_TEAM_ID.$host_id"
-  /usr/libexec/PlistBuddy -c 'Delete :com.apple.developer.driverkit.userclient-access' \
-    -c "Add :com.apple.application-identifier string $app_identifier" \
-    -c "Add :com.apple.developer.team-identifier string $WIREPAD_TEAM_ID" "$entitlements"
+  /usr/libexec/PlistBuddy -c 'Delete :com.apple.developer.driverkit.userclient-access' "$entitlements"
   /usr/libexec/PlistBuddy -c 'Add :com.apple.developer.driverkit.allow-any-userclient-access bool true' "$driver_entitlements"
 fi
 
@@ -121,4 +123,9 @@ codesign --force "$timestamp" --sign "$WIREPAD_SIGNING_IDENTITY" \
   --entitlements "$entitlements" \
   --options runtime "$app"
 codesign --verify --strict --verbose=2 "$app"
+# macOS on this Mac opens the app without them, so only this check tells.
+for signed in "$app" "$bundled_dext"; do
+  signed_id="$(codesign -d --entitlements - --xml "$signed" 2>/dev/null | plutil -extract 'com\.apple\.application-identifier' raw -o - - || true)"
+  [[ "$signed_id" == "$WIREPAD_TEAM_ID."* ]] || { print -u2 "Signed without its identifier: $signed"; exit 1; }
+done
 print -r -- "$app"

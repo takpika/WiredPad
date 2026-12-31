@@ -11,7 +11,10 @@ settings:
     "LLVM_TARGET_TRIPLE_OS_VERSION[arch=arm64]": driverkit20.0
     CODE_SIGNING_ALLOWED: NO
     # One more whenever the driver changes: macOS and the app tell an older one by it.
-    CURRENT_PROJECT_VERSION: '37'
+    # On macOS 10.15 a driver that replaces an older one does not start, not even after a restart:
+    # macOS keeps a copy of it that it may not run. `sudo kextcache --clear-staging` and one more
+    # restart bring it back. An app with a newer driver has to see to that there.
+    CURRENT_PROJECT_VERSION: '38'
     WIREPAD_BUNDLE_PREFIX: com.example.wiredpad
     # Team ID and bundle ID of the app a development driver works for.
     WIREPAD_APP_IDENTIFIER: ''

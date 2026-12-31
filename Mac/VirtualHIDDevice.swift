@@ -54,7 +54,7 @@ final class VirtualHIDDevice: @unchecked Sendable {
     init?(_ properties: Properties, features: Features = Features()) {
         guard let service = Self.driver() else { return nil }
         defer { IOObjectRelease(service) }
-        guard let description = IOCFSerialize(properties.byName as CFDictionary, CFOptionFlags(kIOCFSerializeToBinary)),
+        guard let description = Self.serialize(properties.byName),
               let news = IONotificationPortCreate(Self.mainPort) else { return nil }
         var connection: io_connect_t = 0
         let result = IOServiceOpen(service, mach_task_self_, 0, &connection)
@@ -65,9 +65,16 @@ final class VirtualHIDDevice: @unchecked Sendable {
         }
         self.connection = connection
         self.news = news
-        self.description = description as Data
+        self.description = description
         listener = Listener(connection, features)
         IONotificationPortSetDispatchQueue(news, queue)
+    }
+
+    private static func serialize(_ properties: [String: Any]) -> Data? {
+        if #available(macOS 12, *) {
+            return IOCFSerialize(properties as CFDictionary, CFOptionFlags(kIOCFSerializeToBinary)) as Data?
+        }
+        return IndexedProperties(properties).data
     }
 
     deinit {
@@ -223,5 +230,44 @@ final class VirtualHIDDevice: @unchecked Sendable {
         guard IOServiceOpen(service, mach_task_self_, 0, &connection) == kIOReturnSuccess else { return }
         IOConnectCallScalarMethod(connection, UInt32(WiredPadDriverLeave), nil, 0, nil, nil)
         IOServiceClose(connection)
+    }
+}
+
+/// Properties in the one form a driver takes on macOS 10.15 and 11. `IOCFSerialize` writes the same but for the
+/// size of the whole, which newer drivers can do without.
+struct IndexedProperties {
+    private(set) var data = Data()
+
+    /// For numbers, strings and data, which are all that a device's properties are made of.
+    init(_ properties: [String: Any]) {
+        let last: UInt32 = 0x8000_0000
+        add(0xD4)
+        add(0x0100_0000 | last | UInt32(properties.count))
+        add(0)
+        for (index, (name, value)) in properties.enumerated() {
+            let end = index == properties.count - 1 ? last : 0
+            add(0x0800_0000, Data(name.utf8) + [0])
+            switch value {
+            case let data as Data: add(0x0A00_0000 | end, data)
+            case let text as String: add(0x0900_0000 | end, Data(text.utf8))
+            case let number as NSNumber:
+                add(0x0400_0000 | end | 64)
+                withUnsafeBytes(of: number.uint64Value.littleEndian) { data.append(contentsOf: $0) }
+            default: preconditionFailure("\(name) is of a kind that no device has had")
+            }
+        }
+        // How many words the whole takes from its beginning, which is after the first one.
+        let words = UInt32(data.count / 4 - 1)
+        withUnsafeBytes(of: words.littleEndian) { data.replaceSubrange(8..<12, with: $0) }
+    }
+
+    private mutating func add(_ word: UInt32) {
+        withUnsafeBytes(of: word.littleEndian) { data.append(contentsOf: $0) }
+    }
+
+    private mutating func add(_ kind: UInt32, _ bytes: Data) {
+        add(kind | UInt32(bytes.count))
+        data.append(bytes)
+        data.append(Data(count: -bytes.count & 3))
     }
 }

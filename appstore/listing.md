@@ -37,16 +37,12 @@ https://github.com/takpika/WiredPad/releases/latest
 
 このアプリだけでは使えません。データの収集は行いません。
 
-**新機能（0.3）**
+**新機能（0.3.1）**
 
-・iPhoneに出すキーボードの文字を、iPhoneのキーボードと同じ並びに変更
-・iPhoneで、キーを押したときやトラックパッドをクリックしたときに軽く振動
-・Caps Lockのキーに、オンのときに点くランプを追加
-・MacのWiredPadを終了すると、すぐに待ち受け画面に戻るように変更
-・古いmacOSのMacと、Intelを搭載したMacに対応
-・ペアリングの確認画面で、ボタンの文字が読めない不具合を修正
+・iPadOS 15・iOS 15から使えるように対応を拡大（これまでは17から）
+・macOS 10.15と11のMacで使えなかった不具合を修正
 
-Caps Lockのランプ、終了時の動き、新しく対応したMacには、Mac用のWiredPad 0.3が必要です。
+macOS 10.15と11のMacには、Mac用のWiredPad 0.3.1が必要です。
 
 **キーワード**: 外部ディスプレイ,サブディスプレイ,2画面,デュアルモニター,液タブ,ペン,USB,マルチタッチ,画面拡張,モニター
 
@@ -84,16 +80,12 @@ https://github.com/takpika/WiredPad/releases/latest
 
 This app does not work on its own. It collects no data.
 
-**What's New (0.3)**
+**What's New (0.3.1)**
 
-- On iPhone, the keyboard now has its letters where the iPhone's own keyboard has them
-- iPhone gives a light tap when you press a key or click the trackpad
-- A light on the caps lock key shows when it is on
-- Goes back to the waiting screen as soon as you quit WiredPad on the Mac
-- Works with older versions of macOS and with Macs that have Intel
-- Fixes a button that could not be read when pairing
+- Runs on iPadOS 15 and iOS 15 and later (before, 17 and later)
+- Fixes Macs with macOS 10.15 and 11, which could not be used
 
-The caps lock light, the quick return, and the newly supported Macs need WiredPad for Mac 0.3.
+These Macs need WiredPad for Mac 0.3.1.
 
 **Keywords**: second display,external monitor,extend,multitouch,pencil,tablet,usb,screen,dual,drawing
 
@@ -117,8 +109,8 @@ To test:
 3. Open WiredPad on the iPad or iPhone, connect it to the Mac with a USB cable and tap Trust. The Mac's display appears on it by itself.
 4. Touch, scroll and pinch in any Mac app on that display.
 
-Also with WiredPad for Mac 0.3 from the same page:
-- Keyboard and trackpad: while the device is connected, click WiredPad in the Mac's menu bar and choose Keyboard and Trackpad. They appear below the Mac's screen. New in 0.3: another layout on iPhone, a light on the caps lock key, and haptics on iPhone.
+Also:
+- Keyboard and trackpad: while the device is connected, click WiredPad in the Mac's menu bar and choose Keyboard and Trackpad. They appear below the Mac's screen.
 - Sound: choose the device in the Mac's sound output list. The Mac's sound then plays from it. The app does not use the microphone.
 - Other networks: after pairing once, the app connects to the Mac by itself when it can reach it from another network, for example over a VPN. It uses no server of ours.
 

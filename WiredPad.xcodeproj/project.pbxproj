@@ -45,6 +45,7 @@
 		9414ECA0CF0F6011A1000B86 /* USBLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 247DD07D98DCABC6A071868D /* USBLink.swift */; };
 		9EBB17780912DD0704CB8DEF /* RemoteSpeaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBEF185586D8DC00F673AC2A /* RemoteSpeaker.swift */; };
 		A0EF2309C62A1B124450FB45 /* DriverExtensionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D019FD5565AB6409C3320C20 /* DriverExtensionController.swift */; };
+		A95DCA3B61C9ECB523DB8CAE /* OlderiOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4AF4A019823F85768EDEDE6 /* OlderiOS.swift */; };
 		AB25D92D83EB90EE2DFCBA43 /* DisplayMemory.swift in Sources */ = {isa = PBXBuildFile; fileRef = C075A50968DD1082D9F1158A /* DisplayMemory.swift */; };
 		ACC1179986EC76ABBE53E0D2 /* CallReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55379669BE215BEF3A665D88 /* CallReceiver.swift */; };
 		B46420529BC42452C41C968D /* Pairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D952348C48E6C9067948CC3 /* Pairing.swift */; };
@@ -125,6 +126,7 @@
 		CEE1D47B8644C3CEDDC5500E /* NetworkHintBeacon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkHintBeacon.swift; sourceTree = "<group>"; };
 		D019FD5565AB6409C3320C20 /* DriverExtensionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriverExtensionController.swift; sourceTree = "<group>"; };
 		D2F097D2EBAF319CA3A29520 /* AccessoryBatteryReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessoryBatteryReader.swift; sourceTree = "<group>"; };
+		D4AF4A019823F85768EDEDE6 /* OlderiOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OlderiOS.swift; sourceTree = "<group>"; };
 		D5A071922BCE6FD8DDCE5CE9 /* ScreenCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenCapture.swift; sourceTree = "<group>"; };
 		D60D99A428F5A08FC4DF0A51 /* VirtualDisplay.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = VirtualDisplay.m; sourceTree = "<group>"; };
 		DA198FFEB92CDF4AD479E82E /* DeviceSigning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceSigning.swift; sourceTree = "<group>"; };
@@ -230,6 +232,7 @@
 				818BE892205FF41502C93EB5 /* InputDeck.swift */,
 				22ACDAB815699B8B685AE246 /* MacCaller.swift */,
 				CEE1D47B8644C3CEDDC5500E /* NetworkHintBeacon.swift */,
+				D4AF4A019823F85768EDEDE6 /* OlderiOS.swift */,
 				CD3DC2B39FF4663508A5F1A1 /* PrivacyInfo.xcprivacy */,
 				7AE2CABD6A997A63A04220E7 /* SoundPlayer.swift */,
 				1D170FBA7BF7B765EDDAF3B1 /* WiredPadPad.entitlements */,
@@ -392,6 +395,7 @@
 				8CDD6361BFBA5B0D0C39CBB0 /* MacCaller.swift in Sources */,
 				4682160D09A529DA2D3A2DD2 /* NetworkHint.swift in Sources */,
 				68F3D1CE1FC715D131ABCA79 /* NetworkHintBeacon.swift in Sources */,
+				A95DCA3B61C9ECB523DB8CAE /* OlderiOS.swift in Sources */,
 				7ED65DE7D61649AAC8DA9207 /* Pairing.swift in Sources */,
 				DDBD17FD2E11362E4727B3E3 /* Protocol.swift in Sources */,
 				2FA8707A34B30641D6F958D8 /* Session.swift in Sources */,
@@ -522,7 +526,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
@@ -581,7 +585,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;

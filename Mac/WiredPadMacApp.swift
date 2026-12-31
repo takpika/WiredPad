@@ -556,10 +556,21 @@ final class MacSession: NSObject, ObservableObject {
     private var sessionIPadName: String?
     private var lastIPadBrightness: Double?
 
+    /// The replug stops the app for ten seconds on macOS 10.15, and on macOS 11 the display is out of
+    /// reach for as long. One that brought no brightness control there is not tried again before the
+    /// app or macOS has changed.
+    private var replugIsFutile: Bool {
+        get { UserDefaults.standard.string(forKey: "replugFutileOn") == Self.versions }
+        set { UserDefaults.standard.set(newValue ? Self.versions : nil, forKey: "replugFutileOn") }
+    }
+
+    private static let versions = "\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "") \(ProcessInfo.processInfo.operatingSystemVersionString)"
+
     func probeBrightness() {
         guard displayID != 0 else { return }
         let capability = WiredPadNativeBrightnessCapability(displayID)
         brightnessDiagnostic = L10n.tr("mac.brightness.result", capability)
+        if #unavailable(macOS 12), capability == 0 { replugIsFutile = true }
         NSLog("WiredPad display %u native brightness capability=%d", displayID, capability)
     }
 
@@ -1616,7 +1627,7 @@ final class MacSession: NSObject, ObservableObject {
                 await brightnessDevice.activate()
                 // macOS only gives a display brightness control as it is plugged in, which a
                 // new virtual display never is; a replug before capture starts does that.
-                if WiredPadNativeBrightnessCapability(id) == 0 {
+                if WiredPadNativeBrightnessCapability(id) == 0, !replugIsFutile {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     let result = WiredPadReplugDisplay(id)
                     linkLog.info("replugged display \(id) for brightness, result \(result)")

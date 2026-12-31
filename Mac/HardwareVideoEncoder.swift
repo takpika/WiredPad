@@ -71,7 +71,7 @@ final class HardwareVideoEncoder {
             ]
             if lowLatency {
                 guard #available(macOS 11.3, *) else { continue }
-                specification[kVTVideoEncoderSpecification_EnableLowLatencyRateControl as String] = true
+                specification[Self.lowLatencyKey()] = true
             }
             status = VTCompressionSessionCreate(
                 allocator: kCFAllocatorDefault,
@@ -116,6 +116,13 @@ final class HardwareVideoEncoder {
             VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
             VTCompressionSessionInvalidate(session)
         }
+    }
+
+    /// Not a part of the loop above: the compiler would read the name before the check of the macOS
+    /// version, and macOS without that name ends the app there.
+    @available(macOS 11.3, *) @inline(never)
+    private static func lowLatencyKey() -> String {
+        kVTVideoEncoderSpecification_EnableLowLatencyRateControl as String
     }
 
     private func set(_ key: CFString, _ value: CFTypeRef) throws {

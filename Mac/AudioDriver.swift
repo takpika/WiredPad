@@ -83,6 +83,14 @@ final class AudioDriverInstaller: ObservableObject {
         run(Self.removeScript, [], prompt: L10n.tr("sound.driver.prompt.remove"))
     }
 
+    // Core Audio looks for drivers as it starts. macOS 10.15's takes no notice of a plain kill.
+    private static let restartCoreAudio = """
+        audio=$(pgrep -x -u _coreaudiod coreaudiod)
+        kill $audio
+        for i in 1 2 3 4 5; do kill -0 $audio 2>/dev/null || break; sleep 0.2; done
+        kill -9 $audio 2>/dev/null || true
+        """
+
     // Root copies the driver to a folder of its own first and checks the signature there, so no
     // program of the user's can swap it in between.
     // killall would look at the real user, who is not root here.
@@ -98,14 +106,14 @@ final class AudioDriverInstaller: ObservableObject {
         codesign --verify --strict -R="$2" "$work/WiredPadAudio.driver"
         rm -rf "$folder/WiredPadAudio.driver"
         mv "$work/WiredPadAudio.driver" "$folder/WiredPadAudio.driver"
-        kill $(pgrep -x -u _coreaudiod coreaudiod)
+        \(restartCoreAudio)
         echo done
         """
 
     private static let removeScript = """
         set -e
         rm -rf /Library/Audio/Plug-Ins/HAL/WiredPadAudio.driver
-        kill $(pgrep -x -u _coreaudiod coreaudiod)
+        \(restartCoreAudio)
         echo done
         """
 

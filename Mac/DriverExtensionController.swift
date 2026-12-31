@@ -31,6 +31,8 @@ final class DriverExtensionController: NSObject, ObservableObject, OSSystemExten
     var onActivated: ((String) -> Void)?
     private var hasChangedOver = false
     private var hasUpdated = false
+    /// When macOS said that the driver is on.
+    private var activated: TimeInterval?
     /// The request that asks for the driver's state, while it runs. Its answers are not those of
     /// an activation.
     private var propertiesRequest: OSSystemExtensionRequest?
@@ -68,6 +70,9 @@ final class DriverExtensionController: NSObject, ObservableObject, OSSystemExten
             // One that was replaced and is still there stays until the Mac starts again.
             state = atWork == bundledVersion ? .on : hasChangedOver ? .rebootNeeded : .outdated
             if state == .outdated { update() }
+        } else if let activated {
+            // On macOS 10.15 one that took over from another may only run from the next start on.
+            state = ProcessInfo.processInfo.systemUptime - activated < 10 ? .on : .rebootNeeded
         } else if state != .awaitingApproval, state != .rebootNeeded {
             state = .off
         }
@@ -130,6 +135,7 @@ final class DriverExtensionController: NSObject, ObservableObject, OSSystemExten
         switch result {
         case .completed:
             state = .on
+            activated = ProcessInfo.processInfo.systemUptime
             hasChangedOver = false
             changeOver()
         case .willCompleteAfterReboot:
@@ -143,6 +149,12 @@ final class DriverExtensionController: NSObject, ObservableObject, OSSystemExten
         if request === propertiesRequest {
             propertiesRequest = nil
             return
+        }
+        // The part of macOS 10.15 that takes a newer driver in ends while doing so, and only an unknown error
+        // is heard of it. The driver before stays at work, and the newer one takes over as the Mac starts.
+        if #unavailable(macOS 11), (error as? OSSystemExtensionError)?.code == .unknown, state == .outdated {
+            hasChangedOver = true
+            return refresh()
         }
         // Also said of an app that macOS runs from a copy elsewhere, as one opened in its disk image.
         failure = (error as? OSSystemExtensionError)?.code == .unsupportedParentBundleLocation

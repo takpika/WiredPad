@@ -139,9 +139,12 @@ private final class DisplayStreamCapture: ScreenCapture {
     private let events: ScreenCaptureEvents
     private var stream: CGDisplayStream?
     private var settings: ScreenCaptureSettings?
-    /// The stream the pictures are wanted of, by number. On the events' queue only.
+    /// Guards the two below. The events' queue cannot, as it is never free while the screen changes
+    /// faster than its pictures are encoded.
+    private nonisolated let lock = NSLock()
+    /// The stream the pictures are wanted of, by number.
     private nonisolated(unsafe) var current = 0
-    /// Every stream until macOS reports its end, as it asks for. On the events' queue only.
+    /// Every stream until macOS reports its end, as it asks for.
     private nonisolated(unsafe) var streams: [Int: CGDisplayStream] = [:]
 
     init(_ display: CGDirectDisplayID, _ events: ScreenCaptureEvents) {
@@ -149,11 +152,17 @@ private final class DisplayStreamCapture: ScreenCapture {
         self.events = events
     }
 
+    private nonisolated func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
     func findDisplay() async throws -> Bool { CGDisplayIsOnline(display) != 0 }
 
     func start(_ settings: ScreenCaptureSettings) async throws {
         self.settings = settings
-        let mine = events.queue.sync { current += 1; return current }
+        let mine = locked { current += 1; return current }
         let properties: [CFString: Any] = [
             CGDisplayStream.showCursor: true,
             // A little less than a frame, or every other one of the display's could come too soon.
@@ -164,8 +173,14 @@ private final class DisplayStreamCapture: ScreenCapture {
                                      outputHeight: settings.size.height,
                                      pixelFormat: Int32(bitPattern: kCVPixelFormatType_32BGRA),
                                      properties: properties as CFDictionary, queue: events.queue) { status, time, surface, update in
-            if status == .stopped { self.events.queue.async { self.streams[mine] = nil } }
-            guard self.current == mine else { return }
+            if status == .stopped {
+                self.events.queue.async {
+                    // Let go of outside the lock.
+                    let ended = self.locked { self.streams.removeValue(forKey: mine) }
+                    withExtendedLifetime(ended) {}
+                }
+            }
+            guard self.locked({ self.current == mine }) else { return }
             switch status {
             case .frameComplete:
                 if let surface, let sample = Self.sample(surface, at: time, update) { self.events.onPicture(sample) }
@@ -175,17 +190,17 @@ private final class DisplayStreamCapture: ScreenCapture {
             }
         }
         guard let stream else { throw Failure(errorDescription: "no display stream") }
-        events.queue.sync { streams[mine] = stream }
+        locked { streams[mine] = stream }
         let result = stream.start()
         guard result == .success else {
-            events.queue.sync { streams[mine] = nil }
+            locked { streams[mine] = nil }
             throw Failure(errorDescription: "display stream error \(result.rawValue)")
         }
         self.stream = stream
     }
 
     func stop() async {
-        events.queue.sync { current += 1 }
+        locked { current += 1 }
         stream?.stop()
         stream = nil
     }

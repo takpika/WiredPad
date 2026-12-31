@@ -91,8 +91,14 @@ BOOL WiredPadResizeDisplay(uint32_t width, uint32_t height, uint32_t logicalWidt
 
 void WiredPadDestroyDisplay(void) {
     // Destroying a virtual display is no unplug to corebrightnessd, which would keep its
-    // brightness control around; turning it off first removes that.
-    if (heldDisplay) setDisplayEnabled((uint32_t)[[heldDisplay valueForKey:@"displayID"] unsignedIntValue], false);
+    // brightness control around; turning it off first removes that. macOS 10.15 and 11 take ten
+    // seconds for it, so there only a display that has the control is turned off.
+    if (heldDisplay) {
+        const uint32_t displayID = (uint32_t)[[heldDisplay valueForKey:@"displayID"] unsignedIntValue];
+        BOOL turnsOff = YES;
+        if (@available(macOS 12, *)) {} else turnsOff = WiredPadNativeBrightnessCapability(displayID) == 1;
+        if (turnsOff) setDisplayEnabled(displayID, false);
+    }
     heldDisplay = nil;
     heldDisplayModes = nil;
     lastDisplayUUID = nil;

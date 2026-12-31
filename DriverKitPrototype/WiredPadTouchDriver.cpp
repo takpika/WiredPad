@@ -382,7 +382,9 @@ bool WiredPadTouchDriver::handleStart(IOService *provider) {
     const kern_return_t result = SetProperties(properties);
     properties->release();
     os_log(OS_LOG_DEFAULT, "WiredPadTouchDriver handleStart SetProperties=0x%x", result);
-    return result == kIOReturnSuccess && super::handleStart(provider);
+    // macOS 11 keeps this property in the driver, and answers 1 when that leaves none to pass on.
+    constexpr kern_return_t noneLeft = 1;
+    return (result == kIOReturnSuccess || result == noneLeft) && super::handleStart(provider);
 }
 
 void WiredPadTouchDriver::handleReport(uint64_t timestamp, uint8_t *report,

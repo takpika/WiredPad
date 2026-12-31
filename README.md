@@ -20,9 +20,9 @@ WiredPad creates a virtual Mac display at the iPad's native resolution and strea
 
 Get the Mac app from [Releases](https://github.com/takpika/WiredPad/releases/latest). It is signed with Developer ID and notarized by Apple. Open the disk image, drag WiredPadMac to Applications, and open it; the first-run setup walks you through the [permissions](#permissions). It needs macOS 10.15 or later on a Mac with Intel, or macOS 11.3 or later on one with Apple silicon.
 
-The iPad and iPhone app is on the [App Store](https://apps.apple.com/app/wiredpad/id6852442142). The two apps need not have the same version, but new features need the new version on both sides.
+The iPad and iPhone app is on the [App Store](https://apps.apple.com/app/wiredpad/id6852442142). It needs iPadOS 15 or iOS 15, or later. The two apps need not have the same version, but new features need the new version on both sides.
 
-It has been run on one Mac, with macOS 27.2 and the 27.4 beta, and an iPad (8th generation) with iPadOS 26. A real iPhone has only been connected briefly and sent the picture; touch and the rest have not been checked there. macOS 12.0.1, 12.6, 13.7.8, 26.7.5, and 27.3.1 have been tested in virtual machines on Apple silicon, with a stand-in for the iPad. It has never been run on a Mac with Intel, nor on macOS 10.15 and 11. Other devices and OS versions have not been tested.
+It has been run on one Mac, with macOS 27.2 and the 27.4 beta, and an iPad (8th generation) with iPadOS 26. A real iPhone has only been connected briefly and sent the picture; touch and the rest have not been checked there. The rest has been tested in virtual machines with a stand-in for the iPad: macOS 12.0.1, 12.6, 13.7.8, 26.7.5, and 27.3.1 on Apple silicon, and macOS 10.15.7 and 11.7.11 on Intel. Other devices and OS versions, among them iPadOS and iOS 15 and 16, have not been tested.
 
 ## Permissions
 

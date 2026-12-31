@@ -69,7 +69,12 @@ final class HardwareVideoDecoder {
             throw HardwareVideoDecoderError.operation("decode.stage.format", formatStatus)
         }
 
-        let specification = [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder as String: true] as CFDictionary
+        // Before iOS 17 this cannot be asked for, but the app offers the Mac only what the hardware decodes.
+        let specification = if #available(iOS 17.0, *) {
+            [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder as String: true] as CFDictionary
+        } else {
+            [:] as CFDictionary
+        }
         var callback = VTDecompressionOutputCallbackRecord(
             decompressionOutputCallback: hardwareDecodeOutput,
             decompressionOutputRefCon: Unmanaged.passUnretained(self).toOpaque()

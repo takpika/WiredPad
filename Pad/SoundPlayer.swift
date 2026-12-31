@@ -6,7 +6,7 @@ import os
 /// clocks stay together.
 final class SoundBuffer {
     let sampleRate: Int
-    private let lock = OSAllocatedUnfairLock()
+    private let lock = UnfairLock()
     private let capacity: Int
     private let ring: UnsafeMutablePointer<Int16>
     private var written = 0
@@ -48,13 +48,13 @@ final class SoundBuffer {
 
     /// The playing speed, the waiting time in seconds and the number of gaps so far.
     var state: (speed: Float, delay: Double, gaps: Int) {
-        lock.withLockUnchecked { (speed, Double(written - read) / Double(sampleRate), gapCount) }
+        lock.withLock { (speed, Double(written - read) / Double(sampleRate), gapCount) }
     }
 
     func write(_ samples: [Int16]) {
         let frames = samples.count / 2
         guard frames > 0, frames < capacity else { return }
-        lock.withLockUnchecked {
+        lock.withLock {
             if written - read + frames > capacity { read = written + frames - capacity }
             for frame in 0..<frames {
                 let slot = (written + frame) % capacity * 2
@@ -73,7 +73,7 @@ final class SoundBuffer {
 
     /// Fills both channels, with silence while nothing is waiting. Called on the audio thread.
     func render(_ frames: Int, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>) {
-        lock.withLockUnchecked {
+        lock.withLock {
             var fadeIn = false
             renderFrames = max(renderFrames, frames)
             if !playing, written - read >= margin + frames + packetFrames {

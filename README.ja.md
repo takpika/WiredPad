@@ -22,9 +22,9 @@ WiredPadは、iPadの実解像度に合わせた仮想ディスプレイをMac�
 
 Mac版は[Releases](https://github.com/takpika/WiredPad/releases/latest)からダウンロードできます。Developer IDで署名し、Appleの公証を受けています。ディスクイメージを開いてWiredPadMacを「アプリケーション」へドラッグし、開いてください。必要な[許可](#許可)は初回セットアップで案内します。Intel搭載のMacではmacOS 10.15以降、Appleシリコン搭載のMacではmacOS 11.3以降が必要です。
 
-iPad・iPhone版は[App Store](https://apps.apple.com/app/wiredpad/id6852442142)から入れられます。MacとiPadの版が違っていてもつながりますが、新しい機能を使うには両方を新しくしてください。
+iPad・iPhone版は[App Store](https://apps.apple.com/app/wiredpad/id6852442142)から入れられます。iPadOS 15・iOS 15以降が必要です。MacとiPadの版が違っていてもつながりますが、新しい機能を使うには両方を新しくしてください。
 
-1台のMac（macOS 27.2と27.4 beta）と、iPadOS 26を搭載した第8世代iPadで動作を確認しました。実機のiPhoneは、短い時間つないで映像を送っただけで、タッチなどは確認していません。macOS 12.0.1・12.6・13.7.8・26.7.5・27.3.1は、Appleシリコン上の仮想マシンで、iPadの代わりになるプログラムをつないで確認しました。Intel搭載のMacと、macOS 10.15・11では、一度も動かしていません。ほかの機種やOSでは未検証です。
+1台のMac（macOS 27.2と27.4 beta）と、iPadOS 26を搭載した第8世代iPadで動作を確認しました。実機のiPhoneは、短い時間つないで映像を送っただけで、タッチなどは確認していません。そのほかは仮想マシンで、iPadの代わりになるプログラムをつないで確認しました。AppleシリコンではmacOS 12.0.1・12.6・13.7.8・26.7.5・27.3.1、IntelではmacOS 10.15.7・11.7.11です。iPadOS 15・16とiOS 15・16を含め、ほかの機種やOSでは未検証です。
 
 ## 許可
 
